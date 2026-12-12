@@ -132,6 +132,49 @@ class HookCliIntegration(unittest.TestCase):
             context = json.loads(invoked.stdout)["hookSpecificOutput"]["additionalContext"]
             self.assertIn("project 'enrolled-tenant'", context)
 
+    def test_remove_preserves_sibling_hooks_and_is_a_noop_on_repeat(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prebrief-remove-") as temp:
+            root = Path(temp)
+            settings = root / ".claude" / "settings.json"
+            settings.parent.mkdir()
+            before = {"type": "command", "command": 'python "/opt/notprebrief/hook.py"'}
+            after = {"type": "command", "command": 'echo "/opt/prebrief/hook.py"'}
+            legacy = {"type": "command", "command": r'python "C:\old env\prebrief\hook.py"'}
+            current = {"type": "command", "command": cli._hook_command()}
+            group = {"matcher": "startup", "hooks": [before, current, after]}
+            original = {"hooks": {"SessionStart": [group], "Stop": [{"hooks": [legacy]}]}}
+            settings.write_text(json.dumps(original), encoding="utf-8")
+
+            for changed in (True, False):
+                result = subprocess.run(
+                    [sys.executable, "-m", "prebrief.cli", "enroll", str(root), "--remove"],
+                    cwd=str(ROOT), env=self._env(root / "test.db", "remove-tests"),
+                    capture_output=True, text=True, encoding="utf-8", timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"changed={changed}", result.stdout)
+                self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {
+                    "hooks": {"SessionStart": [{"matcher": "startup", "hooks": [before, after]}],
+                              "Stop": []},
+                })
+                backups = list(settings.parent.glob("settings.json.*.bak"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual(json.loads(backups[0].read_text(encoding="utf-8")), original)
+
+    def test_enroll_remove_keeps_both_backups_in_same_second(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prebrief-backup-") as temp:
+            settings = Path(temp) / ".claude" / "settings.json"
+            settings.parent.mkdir()
+            original = b'{"hooks": {}, "other": true}'
+            settings.write_bytes(original)
+            with mock.patch.object(cli.time, "strftime", return_value="20260101000000-"):
+                self.assertEqual(cli.main(["enroll", temp]), 0)
+                enrolled = settings.read_bytes()
+                self.assertNotEqual(original, enrolled)
+                self.assertEqual(cli.main(["enroll", temp, "--remove"]), 0)
+            backups = settings.parent.glob("settings.json.*.bak")
+            self.assertCountEqual([b.read_bytes() for b in backups], [original, enrolled])
+
     def _run_doctor(
         self, db: Path, env_db: Path,
     ) -> subprocess.CompletedProcess[str]:

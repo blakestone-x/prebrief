@@ -143,8 +143,12 @@ prebrief enroll /path/to/your/project
 
 On Windows, the project argument can be a quoted path such as
 `"C:\path\to\my-project"`. Enrollment updates that project's
-`.claude/settings.json`, preserves unrelated hook groups, and backs up
-existing settings. The generated command uses the enrolling Python interpreter;
+`.claude/settings.json`, backs up existing settings before each
+change, and leaves unrelated hooks in place. Removing Prebrief preserves
+other hooks even when they share its matcher group. Repeating either operation
+without a change creates no backup.
+
+The generated command uses the enrolling Python interpreter;
 keep that environment in place, or remove and re-enroll after moving it.
 
 Use a stable project label: place a `.prebrief-project` file containing one

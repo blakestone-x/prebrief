@@ -19,8 +19,10 @@ Doctor returns a nonzero exit code for diagnostic errors or failures.
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -28,8 +30,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 HOOK_EVENTS = {"SessionStart": 20, "UserPromptSubmit": 20,
                "PostToolUse": 15, "Stop": 15}
-# Marker identifying OUR hook command inside a settings.json hook group.
-HOOK_MARKS = ("prebrief\\hook.py", "prebrief/hook.py")
+# Current enrollment quotes sys.executable; older versions used bare python.
+# Recognize moved installations too, but not e.g. notprebrief/hook.py or
+# commands which merely mention the script in a longer invocation.
+HOOK_COMMAND = re.compile(r'(?:python|"[^"]+") "[^"]*[/\\]prebrief[/\\]hook\.py"')
 
 
 def _db_path(override=None):
@@ -53,13 +57,9 @@ def _hook_command():
     return f'"{sys.executable}" "{hook}"'
 
 
-def _is_ours(group):
-    """True if a settings.json hook group contains the prebrief hook."""
-    for h in group.get("hooks", []):
-        cmd = h.get("command", "")
-        if any(m in cmd for m in HOOK_MARKS):
-            return True
-    return False
+def _is_ours(hook):
+    return (hook.get("type") == "command"
+            and HOOK_COMMAND.fullmatch(hook.get("command", "")) is not None)
 
 
 # ---------------------------------------------------------------- subcommands
@@ -79,33 +79,49 @@ def cmd_enroll(args):
     """
     proj = os.path.abspath(args.project_dir)
     d = os.path.join(proj, ".claude")
-    os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "settings.json")
     cfg = {}
-    if os.path.exists(p):
+    existing = os.path.exists(p)
+    if existing:
         with open(p, encoding="utf-8") as f:
             cfg = json.load(f)
-        shutil.copy2(p, p + f".pre-prebrief-{time.strftime('%Y%m%d%H%M%S')}.bak")
     hooks = cfg.setdefault("hooks", {})
     cmd = _hook_command()
     changed = False
     for ev, tmo in HOOK_EVENTS.items():
-        groups = hooks.setdefault(ev, [])
-        ours = [g for g in groups if _is_ours(g)]
         if args.remove:
-            if ours:
-                hooks[ev] = [g for g in groups if g not in ours]
-                changed = True
+            if ev not in hooks:
+                continue
+            kept = []
+            for group in hooks[ev]:
+                entries = group.get("hooks", [])
+                remaining = [h for h in entries if not _is_ours(h)]
+                if len(remaining) == len(entries):
+                    kept.append(group)
+                else:
+                    changed = True
+                    if remaining:
+                        kept.append({**group, "hooks": remaining})
+            hooks[ev] = kept
             continue
-        if not ours:
+        groups = hooks.setdefault(ev, [])
+        if not any(_is_ours(h) for g in groups for h in g.get("hooks", [])):
             groups.append({"hooks": [{"type": "command", "command": cmd,
                                       "timeout": tmo}]})
             changed = True
     if changed:
+        os.makedirs(d, exist_ok=True)
+        if existing:
+            # Never replace the original backup on rapid enroll/remove cycles.
+            prefix = "settings.json.pre-prebrief-" + time.strftime("%Y%m%d%H%M%S-")
+            with tempfile.NamedTemporaryFile(dir=d, prefix=prefix, suffix=".bak",
+                                             delete=False) as backup:
+                with open(p, "rb") as source:
+                    shutil.copyfileobj(source, backup)
         with open(p, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
     print(f"{'removed from' if args.remove else 'enrolled'} {proj} "
-          f"(changed={changed}; backup kept beside settings.json)")
+          f"(changed={changed}; backup={changed and existing})")
 
 
 def cmd_doctor(args):
@@ -312,7 +328,7 @@ def main(argv=None):
                        help="wire the hook into a project's .claude/settings.json")
     p.add_argument("project_dir")
     p.add_argument("--remove", action="store_true",
-                   help="remove our hook groups (others untouched)")
+                   help="remove our hook commands (others untouched)")
     p.set_defaults(fn=cmd_enroll)
 
     d = sub.add_parser("doctor", help="self-diagnostic checks against the live db")
