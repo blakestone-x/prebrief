@@ -1,0 +1,72 @@
+"""Preview a recipient's next payload without consuming any delivery."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from prebrief import Store, compose, make_decision, project_events
+
+
+class PayloadPreview(unittest.TestCase):
+    def test_cli_preview_preserves_first_contact_and_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "example.db"
+            other = Path(tmp) / "unused.db"
+            store = Store(str(db))
+            try:
+                def payload(*flags):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief.cli", "payload", "reviewer", "session",
+                         "--db", str(db), "--project", "example", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PREBRIEF_DB": str(other), "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return result.stdout
+
+                def ledger():
+                    return store.execute_strict("SELECT * FROM delivery ORDER BY agent_id, item_ref")
+
+                make_decision(store, "author", "s", "format", "UTF-8 CSV", project="example")
+                make_decision(store, "author", "s", "other", "other-only", project="unrelated")
+                project_events(store)
+                first = payload("--preview")
+                self.assertIn("UTF-8 CSV", first)
+                self.assertNotIn("other-only", first)
+                self.assertEqual(ledger(), [])
+                self.assertIn("UTF-8 CSV", payload())
+                before = ledger()
+                self.assertTrue(before)
+                self.assertIn("fleet unchanged", payload("--preview"))
+                self.assertEqual(ledger(), before)
+                make_decision(store, "author", "s", "sort", "invoice order", project="example")
+                project_events(store)
+                self.assertIn("invoice order", payload("--preview"))
+                self.assertEqual(ledger(), before)
+                self.assertIn("invoice order", payload())
+                self.assertIn("fleet unchanged", payload())
+                self.assertFalse(other.exists())
+            finally:
+                store.close()
+
+    def test_oversized_preview_never_asks_a_curator(self):
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        compose(store, "reviewer", "session")
+        before = store.execute_strict("SELECT * FROM delivery")
+        for i in range(30):
+            store.event("observation", "author", "s", {"i": i, "note": "x" * 150})
+        with patch("prebrief.inject.DELTA_BUDGET", 500), \
+                patch("prebrief.inject._curated", return_value=None) as curator:
+            text = compose(store, "reviewer", "session", preview=True)
+            self.assertIn("FLEET UPDATE", text)
+            self.assertEqual(store.execute_strict("SELECT * FROM delivery"), before)
+            curator.assert_not_called()
+            # Same oversized input normally triggers curation; simulate an
+            # unavailable model and compare its deterministic fallback.
+            self.assertEqual(compose(store, "reviewer", "session"), text)
+            curator.assert_called_once()

@@ -185,11 +185,13 @@ def _inline_build(store, task, project=None):
 
 
 def compose(store, agent_id, session, role="builder", task="",
-            project=DEFAULT_PROJECT):
+            project=DEFAULT_PROJECT, *, preview=False):
     """Compose the injection payload for one agent. Never raises.
 
     `project` is the caller's tenant. Pass None to derive it from the agent's
     registration (awareness.project); it never widens to 'everything'.
+    Set preview=True to inspect the deterministic payload without marking
+    delivery, advancing the watermark, or calling the optional curator.
     """
     try:
         if project is None:
@@ -198,7 +200,7 @@ def compose(store, agent_id, session, role="builder", task="",
             except Exception:
                 project = DEFAULT_PROJECT
         return _compose(store, agent_id, session, role, task,
-                        norm_project(project))
+                        norm_project(project), preview=preview)
     except Exception:
         return ""
 
@@ -266,7 +268,7 @@ def _recorded(text, ev_lines, cands, since):
     return refs, wm
 
 
-def _compose(store, agent_id, session, role, task, project):
+def _compose(store, agent_id, session, role, task, project, *, preview):
     scoped, sp = scope_clause(project)              # project rows + shared rows
     own, op = scope_clause(project, shared=False)   # project rows only
     led = _delivered(store, agent_id)
@@ -276,11 +278,12 @@ def _compose(store, agent_id, session, role, task, project):
 
     if "manual" not in led:
         return _first_contact(store, agent_id, task, project, scoped, sp,
-                              wm_now)
-    return _delta(store, agent_id, role, task, project, scoped, sp, led)
+                              wm_now, preview=preview)
+    return _delta(store, agent_id, role, task, project, scoped, sp, led,
+                  preview=preview)
 
 
-def _first_contact(store, agent_id, task, project, scoped, sp, wm_now):
+def _first_contact(store, agent_id, task, project, scoped, sp, wm_now, *, preview):
     """Full brief + task-aware inlining, then record only what it rendered.
 
     The brief caps each section (5 builds, 5 decisions) and the envelope caps
@@ -293,6 +296,8 @@ def _first_contact(store, agent_id, task, project, scoped, sp, wm_now):
     if inline:
         text += inline
     payload = _wrap(text, BUDGET)          # finalize FIRST, then check presence
+    if preview:
+        return payload
     refs = ["manual", "wm"]
     for r in store.sql(
             f"SELECT id FROM plan_node WHERE kind='goal' AND {scoped}", sp):
@@ -374,7 +379,7 @@ def _curated(task, full, fitted_text, ev_lines, cands, since, budget):
     return None
 
 
-def _delta(store, agent_id, role, task, project, scoped, sp, led):
+def _delta(store, agent_id, role, task, project, scoped, sp, led, *, preview):
     """Returning agent: fit candidates to the budget, then record what fit."""
     since = int(led.get("wm", 0) or 0)
     head = (f"== FLEET UPDATE for {agent_id} (project {project}, "
@@ -429,7 +434,7 @@ def _delta(store, agent_id, role, task, project, scoped, sp, led):
         n_items += 1
     text = "\n".join(parts)
 
-    if n_ev < len(ev_lines) or n_items < len(cands):
+    if not preview and (n_ev < len(ev_lines) or n_items < len(cands)):
         full = "\n".join([head] + ([ev_head] if ev_lines else [])
                          + [ln for _eid, ln in ev_lines]
                          + [ln for _ref, ln, _exact in cands])
@@ -440,11 +445,13 @@ def _delta(store, agent_id, role, task, project, scoped, sp, led):
 
     if len(parts) == 1 and text == head:
         # nothing rendered: no untrusted content to fence
-        _mark(store, agent_id, ["wm"], since)
+        if not preview:
+            _mark(store, agent_id, ["wm"], since)
         return (f"(fleet unchanged for you since watermark {since} — "
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')})")
-    refs, wm_advance = _recorded(text, ev_lines, cands, since)
-    _mark(store, agent_id, refs, wm_advance)
+    if not preview:
+        refs, wm_advance = _recorded(text, ev_lines, cands, since)
+        _mark(store, agent_id, refs, wm_advance)
     return _wrap(text, budget + _ENVELOPE)
 
 

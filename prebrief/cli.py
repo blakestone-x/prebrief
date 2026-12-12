@@ -6,7 +6,7 @@ Subcommands:
                                            .claude/settings.json (idempotent,
                                            never clobbers, backup kept)
   brief                                    print the current full fleet brief
-  payload <agent> <session> [--role --task]  print the composed injection
+  payload <agent> <session> [--preview]    print or preview the injection
   assess                                   24h stats + optional local-model
                                            verdict -> report + observation event
   project [--db PATH] [--upto ID]          fold pending events into projections
@@ -146,9 +146,13 @@ def cmd_brief(args):
 
 def cmd_payload(args):
     from prebrief import inject
-    print(inject.compose(_store(), args.agent, args.session,
-                         role=args.role, task=args.task,
-                         project=args.project))
+    store = _store(args.db)
+    try:
+        print(inject.compose(store, args.agent, args.session,
+                             role=args.role, task=args.task,
+                             project=args.project, preview=args.preview))
+    finally:
+        store.close()
 
 
 # ---------------------------------------------------------------- projector
@@ -344,6 +348,9 @@ def main(argv=None):
     p = sub.add_parser("payload", help="print the composed injection payload")
     p.add_argument("agent")
     p.add_argument("session")
+    p.add_argument("--db", default=None, help="store path override")
+    p.add_argument("--preview", action="store_true",
+                   help="inspect without recording delivery or using local-model curation")
     p.add_argument("--role", default="builder")
     p.add_argument("--task", default="")
     p.add_argument("--project", default="default",

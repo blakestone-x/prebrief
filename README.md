@@ -132,6 +132,21 @@ writes, or run `prebrief project`. The hook does not automatically fold
 pending plan and decision events. Deprecated `client.plan` and
 `client.decide` write directly to projections and do not survive a rebuild.
 
+## Preview the next payload
+
+To see what a recipient would receive without consuming its first brief or
+pending updates, use the same agent ID and project as the recipient:
+
+```bash
+prebrief payload billing:reviewer:context-1 review-session --project billing --task "billing export" --db scratch.db --preview
+```
+
+Use an existing store with projected data. As with other commands, opening
+the store can create or migrate it. `--preview` (or `compose(..., preview=True)`
+in Python) leaves the delivery ledger and watermark alone. It uses the
+offline deterministic fit for large updates, so a later curated payload
+can differ. Without `--preview`, printing a payload records delivery.
+
 ## Connect Claude Code
 
 After trying the isolated demo, activate the environment used for installation:
