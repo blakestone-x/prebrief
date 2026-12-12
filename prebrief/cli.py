@@ -2,6 +2,7 @@
 
 Subcommands:
   init    [--db PATH]                      create/open the store, print its path
+  backup  <destination> [--db PATH]        snapshot all projects without overwriting
   enroll  <project_dir> [--remove]         additively wire the hook into
                                            .claude/settings.json (idempotent,
                                            never clobbers, backup kept)
@@ -14,7 +15,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Doctor returns a nonzero exit code for diagnostic errors or failures.
+Doctor and backup return a nonzero exit code for diagnostic errors or failures.
 """
 import argparse
 import json
@@ -68,6 +69,43 @@ def cmd_init(args):
     path = _db_path(args.db)
     _store(args.db)  # instantiation creates tables (WAL mode)
     print(f"prebrief store ready: {path}")
+
+
+def cmd_backup(args):
+    """Take a consistent snapshot, including committed pages still in the WAL."""
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    from prebrief.store import default_db_path
+
+    # Do not use Store here: a typo must not initialize an empty source,
+    # and taking a backup before an upgrade must not migrate the original.
+    source = Path(default_db_path() if args.db is None else args.db).resolve(strict=True)
+    dest = Path(args.destination)
+    sidecars = ("-wal", "-shm", "-journal")
+    if dest.name.lower().endswith(sidecars):
+        raise ValueError("choose a database filename, not a SQLite sidecar")
+    for suffix in ("", *sidecars):
+        if os.path.lexists(str(dest) + suffix):
+            raise FileExistsError(f"refusing to overwrite {dest}{suffix}")
+
+    # Build and check the copy privately on the destination filesystem.
+    # Link only a completed file; even concurrent backups cannot clobber it.
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        snapshot = Path(tmp) / "snapshot.db"
+        with closing(sqlite3.connect(snapshot)) as dst:
+            with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+                src.execute("BEGIN")
+                src.execute("SELECT id, kind, payload FROM events LIMIT 0")
+                src.execute("SELECT agent_id, item_ref FROM delivery LIMIT 0")
+                src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+            if dst.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise ValueError("snapshot failed SQLite quick_check")
+        snapshot.chmod(0o600)
+        os.link(snapshot, dest)
+    print(f"prebrief backup ready (all projects): {dest}")
 
 
 def cmd_enroll(args):
@@ -328,6 +366,11 @@ def main(argv=None):
     p.add_argument("--db", default=None, help="store path override")
     p.set_defaults(fn=cmd_init)
 
+    p = sub.add_parser("backup", help="snapshot the whole store (all projects) to a new file")
+    p.add_argument("destination", help="new snapshot path; never overwrites")
+    p.add_argument("--db", help="existing source store")
+    p.set_defaults(fn=cmd_backup)
+
     p = sub.add_parser("enroll",
                        help="wire the hook into a project's .claude/settings.json")
     p.add_argument("project_dir")
@@ -380,7 +423,7 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        return 1 if args.cmd == "doctor" else 0
+        return 1 if args.cmd in ("doctor", "backup") else 0
     return int(result or 0)
 
 

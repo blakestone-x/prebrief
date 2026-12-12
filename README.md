@@ -132,6 +132,25 @@ writes, or run `prebrief project`. The hook does not automatically fold
 pending plan and decision events. Deprecated `client.plan` and
 `client.decide` write directly to projections and do not survive a rebuild.
 
+## Back up a store before upgrading or rebuilding
+
+```bash
+prebrief backup before-upgrade.db --db example.db
+```
+
+Omit `--db` to use `PREBRIEF_DB` or the default store. Unlike copying just
+the live `.db` file, SQLite’s backup API includes committed changes still
+in the write-ahead log. The command opens the source without creating or
+migrating it, checks the snapshot with SQLite `quick_check`, and publishes
+it as a new, standalone file. Use an existing private directory on a local
+filesystem that supports hard links. Errors, including an existing destination,
+return a nonzero exit code.
+
+**The backup contains every project**, including captured content and delivery
+history. Keep it private. To test a restore, make a working copy of the snapshot
+and run `prebrief doctor --db working-copy.db` on that copy, not the original
+snapshot. Opening a store normally can migrate it.
+
 ## Preview the next payload
 
 To see what a recipient would receive without consuming its first brief or
