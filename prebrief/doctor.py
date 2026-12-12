@@ -29,6 +29,7 @@ def run(store):
             "store.open", ERROR,
             "database connection unavailable",
             "check the database path and permissions"))
+        return out
 
     # 1. schema/migration parity — the class behind the used_at regression
     try:
@@ -41,15 +42,35 @@ def run(store):
     except Exception as e:
         out.append(_check("schema.migration_parity", WARN, f"uncheckable: {e}"))
 
+    # Migration parity checks the code, not the actual database. Capture
+    # uses fail-open reads; diagnostics must distinguish SQL errors from [].
+    try:
+        from .store import declared_columns
+        required = declared_columns()
+        actual = {
+            table: {row[1].lower() for row in store.execute_strict(f"PRAGMA table_info({table})")}
+            for table in sorted({table for table, _ in required})
+        }
+        missing = [f"{table}.{column}" for table, column in required
+                   if column.lower() not in actual[table]]
+        out.append(_check(
+            "schema.live_columns", ERROR if missing else OK,
+            "missing columns: " + ", ".join(missing) if missing else
+            "all required store columns present",
+            "back up the database and check the installed schema and migrations"
+            if missing else ""))
+    except Exception as e:
+        out.append(_check("schema.live_columns", ERROR, f"uncheckable: {e}"))
+
     # 2. projector cursor sanity — must never lead the log it derives from
     try:
-        head = store.sql("SELECT COALESCE(MAX(id),0) FROM events")
+        head = store.execute_strict("SELECT COALESCE(MAX(id),0) FROM events")
         head = int(head[0][0]) if head else 0
-        has_state = store.sql("SELECT name FROM sqlite_master WHERE type='table' "
-                              "AND name='projector_state'")
+        has_state = store.execute_strict("SELECT name FROM sqlite_master WHERE type='table' "
+                                         "AND name='projector_state'")
         cur = 0
         if has_state:
-            cur = store.sql("SELECT last_event_id FROM projector_state WHERE id=1")
+            cur = store.execute_strict("SELECT last_event_id FROM projector_state WHERE id=1")
             cur = int(cur[0][0]) if cur else 0
         lag = head - cur
         st = ERROR if lag < 0 else (WARN if lag > 500 else OK)
@@ -60,19 +81,19 @@ def run(store):
             "run `prebrief rebuild`" if lag < 0 else
             "run `prebrief project` to catch up" if lag > 500 else ""))
     except Exception as e:
-        out.append(_check("projector.cursor", WARN, f"uncheckable: {e}"))
+        out.append(_check("projector.cursor", ERROR, f"uncheckable: {e}"))
 
     # 3. ledger honesty — a delivered ref must name a row that still exists
     try:
-        refs = store.sql("SELECT item_ref FROM delivery WHERE item_ref LIKE 'decision:%' "
-                         "OR item_ref LIKE 'build:%'") or []
+        refs = store.execute_strict("SELECT item_ref FROM delivery WHERE item_ref LIKE 'decision:%' "
+                                    "OR item_ref LIKE 'build:%'") or []
         dangling = 0
         for (ref,) in [(r[0],) for r in refs]:
             kind, _, ident = str(ref).partition(":")
             if not ident.isdigit():
                 continue
             tbl = "plan_node" if kind == "build" else "decision"
-            hit = store.sql(f"SELECT 1 FROM {tbl} WHERE id=?", (int(ident),))
+            hit = store.execute_strict(f"SELECT 1 FROM {tbl} WHERE id=?", (int(ident),))
             if not hit:
                 dangling += 1
         out.append(_check(
@@ -80,12 +101,12 @@ def run(store):
             f"{len(refs)} item refs, {dangling} pointing at rows that no longer exist",
             "rebuild projections or prune the ledger" if dangling else ""))
     except Exception as e:
-        out.append(_check("ledger.referents", WARN, f"uncheckable: {e}"))
+        out.append(_check("ledger.referents", ERROR, f"uncheckable: {e}"))
 
     # 4. delivery effectiveness — is injected context actually being acted on?
     try:
-        r = store.sql("SELECT SUM(used_at IS NOT NULL), COUNT(*) FROM delivery "
-                      "WHERE item_ref NOT IN ('manual','wm')")
+        r = store.execute_strict("SELECT SUM(used_at IS NOT NULL), COUNT(*) FROM delivery "
+                                 "WHERE item_ref NOT IN ('manual','wm')")
         used, total = (r[0][0] or 0, r[0][1] or 0) if r else (0, 0)
         rate = (used / total) if total else None
         st = OK if (rate is None or rate >= 0.15) else WARN
@@ -96,16 +117,16 @@ def run(store):
             "low usage means the composer is sending items agents do not need"
             if st == WARN else ""))
     except Exception as e:
-        out.append(_check("delivery.effectiveness", WARN, f"uncheckable: {e}"))
+        out.append(_check("delivery.effectiveness", ERROR, f"uncheckable: {e}"))
 
     # 5. echo detection — the substrate must not re-ingest its own briefs
     try:
-        has = store.sql("SELECT name FROM sqlite_master WHERE type='table' AND name='claims'")
+        has = store.execute_strict("SELECT name FROM sqlite_master WHERE type='table' AND name='claims'")
         if not has:
             out.append(_check("memory.echo", OK, "no claims table yet (nothing extracted)"))
             raise StopIteration
-        r = store.sql("SELECT COUNT(*) FROM claims WHERE status='active' AND "
-                      "(subject LIKE 'fleet-context%' OR subject LIKE '%moving target%')")
+        r = store.execute_strict("SELECT COUNT(*) FROM claims WHERE status='active' AND "
+                                 "(subject LIKE 'fleet-context%' OR subject LIKE '%moving target%')")
         echoes = int(r[0][0]) if r else 0
         out.append(_check(
             "memory.echo", OK if echoes == 0 else ERROR,
@@ -114,13 +135,13 @@ def run(store):
     except StopIteration:
         pass
     except Exception as e:
-        out.append(_check("memory.echo", WARN, f"uncheckable: {e}"))
+        out.append(_check("memory.echo", ERROR, f"uncheckable: {e}"))
 
     # 6. tenant hygiene — unlabelled rows silently fall into 'default'
     try:
-        r = store.sql("SELECT COUNT(*) FROM events WHERE COALESCE(project,'')=''")
+        r = store.execute_strict("SELECT COUNT(*) FROM events WHERE COALESCE(project,'')=''")
         unlabelled = int(r[0][0]) if r else 0
-        tot = store.sql("SELECT COUNT(*) FROM events")
+        tot = store.execute_strict("SELECT COUNT(*) FROM events")
         tot = int(tot[0][0]) if tot else 0
         out.append(_check(
             "tenant.labelling", OK if unlabelled == 0 else WARN,
@@ -128,7 +149,7 @@ def run(store):
             "callers should pass project=; unlabelled rows pool into 'default'"
             if unlabelled else ""))
     except Exception as e:
-        out.append(_check("tenant.labelling", WARN, f"uncheckable: {e}"))
+        out.append(_check("tenant.labelling", ERROR, f"uncheckable: {e}"))
 
     # 7. release metadata agreement
     try:

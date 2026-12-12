@@ -225,6 +225,40 @@ class HookCliIntegration(unittest.TestCase):
                 checks = {check["check"]: check for check in report["checks"]}
                 self.assertEqual(checks[check_name]["status"], "error")
 
+    def test_doctor_checks_live_schema_even_if_migrations_match(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prebrief-schema-") as temp:
+            db = Path(temp) / "missing-title.db"
+            store = Store(str(db))
+            try:
+                store.execute_strict("ALTER TABLE plan_node RENAME COLUMN title TO old_title")
+            finally:
+                store.close()
+            result = self._run_doctor(db, Path(temp) / "unused.db")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+            self.assertEqual(checks["schema.migration_parity"]["status"], "ok")
+            self.assertEqual(checks["schema.live_columns"]["status"], "error")
+            self.assertIn("plan_node.title", checks["schema.live_columns"]["detail"])
+
+    def test_doctor_does_not_treat_a_failed_cursor_query_as_an_empty_log(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prebrief-cursor-") as temp:
+            db = Path(temp) / "invalid-state.db"
+            store = Store(str(db))
+            try:
+                # A fresh database may omit this table, but an existing one
+                # without its cursor cannot be read as cursor zero.
+                store.execute_strict("CREATE TABLE projector_state (id INTEGER PRIMARY KEY)")
+            finally:
+                store.close()
+            result = self._run_doctor(db, Path(temp) / "unused.db")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "error")
+            checks = {c["check"]: c for c in report["checks"]}
+            self.assertEqual(checks["projector.cursor"]["status"], "error")
+            self.assertIn("last_event_id", checks["projector.cursor"]["detail"])
+            self.assertEqual(checks["tenant.labelling"]["status"], "ok")
+
     def test_doctor_exception_returns_one(self) -> None:
         with mock.patch.object(cli, "cmd_doctor", side_effect=RuntimeError("doctor fault")):
             self.assertEqual(cli.main(["doctor"]), 1)
