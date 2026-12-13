@@ -21,9 +21,9 @@ class RebuildCli(unittest.TestCase):
         make_decision(store, "lead", "s", "format", "CSV")
         self.assertEqual(project_events(store)["events"], 2)
 
-    def run_cli(self, command):
+    def run_cli(self, command, *args):
         return subprocess.run(
-            [sys.executable, "-m", "prebrief.cli", command, "--db", str(self.db)],
+            [sys.executable, "-m", "prebrief.cli", command, "--db", str(self.db), *args],
             cwd=Path(__file__).resolve().parents[1],
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             capture_output=True, encoding="utf-8", timeout=10,
@@ -57,7 +57,42 @@ class RebuildCli(unittest.TestCase):
         self.assertIn("last_event_id=1", result.stdout)
         self.assertEqual(self.sql("SELECT title FROM plan_node"), [("example",)])
         self.assertEqual(self.sql("SELECT * FROM decision"), [])
+        result = self.run_cli("project")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("project failed:", result.stdout)
+        self.assertIn("last_event_id=1", result.stdout)
+        self.assertEqual(self.sql("SELECT * FROM decision"), [])
         self.sql("DROP TRIGGER stop_replay")
         result = self.run_cli("project")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.sql("SELECT choice FROM decision"), [("CSV",)])
+
+    def test_failed_log_scan_is_not_an_empty_queue(self):
+        self.sql("ALTER TABLE events RENAME COLUMN payload TO legacy_payload")
+        before = self.snapshot()
+        for args in ((), ("--upto", "5")):
+            with self.subTest(args=args):
+                result = self.run_cli("project", *args)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("project failed:", result.stdout)
+                self.assertIn("errors=1", result.stdout)
+                self.assertIn("payload", result.stdout)
+                self.assertEqual(self.snapshot(), before)
+        self.sql("ALTER TABLE events RENAME COLUMN legacy_payload TO payload")
+        result = self.run_cli("project")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("projected: events=0", result.stdout)
+
+    def test_empty_store_requires_a_successful_cursor_initialization(self):
+        self.sql("DELETE FROM events")
+        self.sql("DELETE FROM projector_state")
+        self.sql("CREATE TRIGGER stop_init BEFORE INSERT ON projector_state "
+                 "BEGIN SELECT RAISE(ABORT, 'cursor init failed'); END")
+        result = self.run_cli("project")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("cursor init failed", result.stdout)
+        self.assertEqual(self.sql("SELECT * FROM projector_state"), [])
+        self.sql("DROP TRIGGER stop_init")
+        result = self.run_cli("project")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(self.sql("SELECT last_event_id FROM projector_state"), [(0,)])

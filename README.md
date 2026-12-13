@@ -156,7 +156,9 @@ transaction. If the reset fails, the previous projections and cursor stay
 together. Replay then commits one event at a time, **not** as part of the
 reset. A reset failure or reported replay halt exits nonzero. After fixing
 a replay halt, use `prebrief project --db example.db` to resume from the
-last committed event.
+last committed event. `project` also exits nonzero if it cannot read the
+cursor or scan the log, or if a write halts the fold. A successful run with
+`events=0` means no events were pending within the requested range.
 
 ## Preview the next payload
 

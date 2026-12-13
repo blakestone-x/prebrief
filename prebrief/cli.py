@@ -15,7 +15,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Doctor, backup and rebuild return nonzero on failure.
+Doctor, backup, project and rebuild return nonzero on failure.
 """
 import argparse
 import json
@@ -217,8 +217,14 @@ def _fmt_counts(counts):
 def cmd_project(args):
     """Fold every event past the cursor into the projection tables."""
     from prebrief import projector
-    counts = projector.project_events(_store(args.db), upto=args.upto)
-    print("projected: " + _fmt_counts(counts))
+    store = _store(args.db)
+    try:
+        counts = projector.project_events(store, upto=args.upto)
+    finally:
+        store.close()
+    failed = bool(counts.get("errors") or "error" in counts)
+    print(("project failed: " if failed else "projected: ") + _fmt_counts(counts))
+    return int(failed)
 
 
 def cmd_rebuild(args):
@@ -432,7 +438,7 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        return 1 if args.cmd in ("doctor", "backup", "rebuild") else 0
+        return 1 if args.cmd in ("doctor", "backup", "project", "rebuild") else 0
     return int(result or 0)
 
 

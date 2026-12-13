@@ -210,14 +210,6 @@ _CURSOR_SQL = (
     "updated_at=excluded.updated_at")
 
 
-def _set_cursor(store, eid):
-    """Best-effort timestamp refresh after a completed fold."""
-    try:
-        store.sql(_CURSOR_SQL, (int(eid), time.time()))
-    except Exception as e:
-        print(f"prebrief projector cursor err: {e}", file=sys.stderr)
-
-
 def _txn(store):
     """The store's transaction, or a no-op for a store that lacks one.
 
@@ -488,25 +480,28 @@ def project_events(store, upto=None):
        dead_letter, errors, last_event_id}
     where `cross_tenant` counts refused cross-project mutations, `dead_letter`
     counts events permanently given up on, and `errors` counts halts.
-    Fails open to the CALLER — on an unusable store the counts are zeros plus
-    an 'error' key.
+    On failure the caller receives committed counts, an incremented 'errors'
+    counter and an 'error' message rather than an exception.
     """
     ctx = _Ctx(store)
     try:
-        _ensure_state(store)
-        cursor = last_event_id(store)
+        # A failed cursor read is not permission to start over, and a
+        # failed scan is not an empty queue. Use the strict path for both.
+        ctx.write(_STATE_DDL)
+        state = ctx.write("SELECT last_event_id FROM projector_state WHERE id=1")
+        cursor = int(state[0][0]) if state else 0
         stalled = False
         upto = _int_or(upto, None)
-        has_project = "project" in ctx.cols("events")
+        has_project = any(r[1] == "project" for r in ctx.write("PRAGMA table_info(events)"))
         proj_col = "COALESCE(project,'default')" if has_project else "'default'"
         while True:
             if upto is not None:
-                rows = store.sql(
+                rows = ctx.write(
                     f"SELECT id, ts, kind, actor, payload, {proj_col} "
                     "FROM events WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
                     (cursor, upto, _SCAN_LIMIT))
             else:
-                rows = store.sql(
+                rows = ctx.write(
                     f"SELECT id, ts, kind, actor, payload, {proj_col} "
                     "FROM events WHERE id > ? ORDER BY id LIMIT ?",
                     (cursor, _SCAN_LIMIT))
@@ -556,13 +551,18 @@ def project_events(store, upto=None):
                 cursor = max(cursor, eid)
             if stalled or len(rows) < _SCAN_LIMIT:
                 break
-        if not stalled:
-            _set_cursor(store, cursor)
+        if not stalled and not ctx.counts["events"]:
+            # A successful empty fold still initializes or refreshes the
+            # cursor. Never overwrite a concurrent projector's progress.
+            ctx.write("INSERT INTO projector_state (id, last_event_id, updated_at) "
+                      "VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET "
+                      "updated_at=excluded.updated_at", (cursor, time.time()))
         ctx.counts["last_event_id"] = cursor
         return ctx.counts
     except Exception as e:
         print(f"prebrief projector err: {e}", file=sys.stderr)
         ctx.counts["last_event_id"] = last_event_id(store)
+        ctx.counts["errors"] += 1
         ctx.counts["error"] = str(e)
         return ctx.counts
 

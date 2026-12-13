@@ -104,6 +104,23 @@ class TestProjectorAtomicity(unittest.TestCase):
         self.assertEqual(
             {r[0] for r in s.sql("SELECT id FROM plan_node")}, {e1, e3, e4})
 
+    def test_cursor_read_failure_does_not_replay_committed_events(self):
+        s = fresh()
+        self.addCleanup(s.close)
+        first = client.open_plan(s, "o", "s1", "first", kind="goal")
+        projector.project_events(s)
+        client.open_plan(s, "o", "s1", "second", kind="goal")
+        fault = _Fault(s, lambda q, p: q.startswith("SELECT last_event_id"))
+        s.execute_strict = fault
+
+        counts = projector.project_events(s)
+        self.assertEqual(counts["errors"], 1, counts)
+        self.assertEqual(counts["events"], 0, counts)
+        self.assertEqual(projector.last_event_id(s), first)
+        self.assertEqual(titles(s), {"first"})
+        fault.armed = False
+        self.assertEqual(projector.project_events(s)["events"], 1)
+
     def test_a_failure_on_the_first_event_folds_nothing(self):
         """The degenerate case: cursor 0 must stay 0, not creep forward."""
         s = fresh()
@@ -127,7 +144,7 @@ class TestProjectorAtomicity(unittest.TestCase):
         """
         s = fresh()
         client.open_plan(s, "o", "s1", "first", kind="goal")
-        fault = _Fault(s, lambda q, p: "projector_state" in q)
+        fault = _Fault(s, lambda q, p: q.startswith("INSERT INTO projector_state"))
         s.execute_strict = fault
 
         counts = projector.project_events(s)
@@ -156,7 +173,7 @@ class TestProjectorAtomicity(unittest.TestCase):
 
         # let the UPDATE through, fail the cursor: same transaction, so the
         # status change must be undone.
-        fault = _Fault(s, lambda q, p: "projector_state" in q)
+        fault = _Fault(s, lambda q, p: q.startswith("INSERT INTO projector_state"))
         s.execute_strict = fault
         counts = projector.project_events(s)
 
