@@ -15,7 +15,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Doctor and backup return a nonzero exit code for diagnostic errors or failures.
+Doctor, backup and rebuild return nonzero on failure.
 """
 import argparse
 import json
@@ -225,8 +225,14 @@ def cmd_rebuild(args):
     client.decide path) have no event behind them and do NOT survive.
     """
     from prebrief import projector
-    counts = projector.rebuild(_store(args.db))
-    print("rebuilt: " + _fmt_counts(counts))
+    store = _store(args.db)
+    try:
+        counts = projector.rebuild(store)
+    finally:
+        store.close()
+    failed = bool(counts.get("errors") or "error" in counts)
+    print(("rebuild failed: " if failed else "rebuilt: ") + _fmt_counts(counts))
+    return int(failed)
 
 
 # ------------------------------------------------------------------- assess
@@ -423,7 +429,7 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        return 1 if args.cmd in ("doctor", "backup") else 0
+        return 1 if args.cmd in ("doctor", "backup", "rebuild") else 0
     return int(result or 0)
 
 

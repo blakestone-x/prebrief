@@ -211,7 +211,7 @@ _CURSOR_SQL = (
 
 
 def _set_cursor(store, eid):
-    """Fail-open cursor write, for callers outside a transaction (rebuild)."""
+    """Best-effort timestamp refresh after a completed fold."""
     try:
         store.sql(_CURSOR_SQL, (int(eid), time.time()))
     except Exception as e:
@@ -581,26 +581,27 @@ def rebuild(store):
     """
     ctx = _Ctx(store)
     try:
-        _ensure_state(store)
-        tables = list(PROJECTION_TABLES) + [_claims_table(ctx)]
-        for t in tables:
-            store.sql(f"DELETE FROM {t}")
-        # DELETE leaves sqlite_sequence intact, which would restart AUTOINCREMENT
-        # ids above the old high-water mark and make the rebuild differ from the
-        # incremental fold. Reset it so replay is byte-for-byte reproducible.
-        try:
-            marks = ",".join("?" for _ in tables)
-            store.sql(f"DELETE FROM sqlite_sequence WHERE name IN ({marks})",
-                      tuple(tables))
-        except Exception:
-            pass  # no AUTOINCREMENT table in this DB yet — nothing to reset
-        _set_cursor(store, 0)
+        # A wiped projection with the old cursor looks up to date forever.
+        # Commit the reset as one unit before replay's per-event transactions.
+        with _txn(store):
+            ctx.write("SELECT id, ts, kind, actor, payload FROM events LIMIT 0")
+            ctx.write(_STATE_DDL)
+            tables = list(PROJECTION_TABLES) + [_claims_table(ctx)]
+            for t in tables:
+                ctx.write(f"DELETE FROM {t}")
+            # Reset generated ids too. Legacy schemas without AUTOINCREMENT
+            # have no sqlite_sequence; a real failure must still abort.
+            if ctx.write("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'"):
+                marks = ",".join("?" for _ in tables)
+                ctx.write(f"DELETE FROM sqlite_sequence WHERE name IN ({marks})",
+                          tuple(tables))
+            ctx.write(_CURSOR_SQL, (0, time.time()))
         return project_events(store)
     except Exception as e:
         print(f"prebrief projector rebuild err: {e}", file=sys.stderr)
         return {"events": 0, "plan_node": 0, "decision": 0, "claim": 0,
                 "awareness": 0, "skipped": 0, "cross_tenant": 0,
-                "dead_letter": 0, "errors": 1, "last_event_id": 0,
+                "dead_letter": 0, "errors": 1, "last_event_id": last_event_id(store),
                 "error": str(e)}
 
 
