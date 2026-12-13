@@ -29,6 +29,9 @@ import sys
 import time
 
 DEFAULT_PROJECT = "default"
+# Room for all decision fields even at 12 ASCII bytes per escaped Unicode
+# character. Keep the original JSON encoding so existing hashes still match.
+MAX_EVENT_JSON_BYTES = 64 * 1024
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -345,12 +348,18 @@ class Store:
     def event(self, kind, actor, session, payload, project=DEFAULT_PROJECT):
         """Append a content-hash-deduped event. Returns the event id (existing
         id on a dedupe hit, 0 on failure). The project is part of the dedupe
-        identity: the same text from two projects stays two rows."""
+        identity: the same text from two projects stays two rows. Never hash
+        or store a partial payload: the projector needs the complete JSON."""
         proj = norm_project(project)
         try:
-            body = json.dumps(payload, default=str, sort_keys=True)[:4000]
+            body = json.dumps(payload, default=str, sort_keys=True,
+                              ensure_ascii=True, allow_nan=False)
         except Exception:
-            body = "{}"
+            print("prebrief event err: cannot encode payload as JSON", file=sys.stderr)
+            return 0
+        if len(body) > MAX_EVENT_JSON_BYTES:  # ensure_ascii: one byte per character
+            print("prebrief event err: JSON payload exceeds 64 KiB", file=sys.stderr)
+            return 0
         h = hashlib.sha256(
             f"{proj}|{kind}|{actor}|{session}|{body}".encode("utf-8", "replace")
         ).hexdigest()

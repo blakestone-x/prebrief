@@ -132,6 +132,12 @@ the ledger is not an acknowledgment that the model read or used it.
 when there are more. The assessment counts the full fleet at report time.
 A heartbeat refreshes presence; ending a session removes it immediately.
 
+**Event size.** `Store.event()` stores complete JSON up to 64 KiB after
+ASCII escaping. It returns `0` and logs a warning without the payload if
+encoding fails or the limit is exceeded. Check the returned event ID before
+relying on a write. Rebuilding cannot recover text already truncated in
+older event logs. Individual field and brief display limits still apply.
+
 **Projection is explicit.** Call `project_events(store)` after log-first
 writes, or run `prebrief project`. The hook does not automatically fold
 pending plan and decision events. Deprecated `client.plan` and
