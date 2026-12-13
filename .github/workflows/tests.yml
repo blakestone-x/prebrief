@@ -35,9 +35,21 @@ jobs:
       - name: Run offline quickstart against installed package
         working-directory: ${{ runner.temp }}
         run: python -I "${{ github.workspace }}/examples/quickstart.py"
-      - name: Self-diagnostics on a fresh database
+      - name: Self-diagnostics before and after store initialization
         working-directory: ${{ runner.temp }}
-        run: python -I -c "import pathlib, subprocess, tempfile, sys; tmp = tempfile.TemporaryDirectory(); result = subprocess.run([sys.executable, '-m', 'prebrief.cli', 'doctor', '--db', str(pathlib.Path(tmp.name) / 'ci.db'), '--json'], check=False); tmp.cleanup(); sys.exit(result.returncode)"
+        shell: python
+        run: |
+          import json, pathlib, subprocess, sys, tempfile
+
+          with tempfile.TemporaryDirectory() as tmp:
+              db = pathlib.Path(tmp) / "ci.db"
+              cli = [sys.executable, "-I", "-m", "prebrief.cli"]
+              doctor = [*cli, "doctor", "--db", str(db), "--json"]
+              missing = subprocess.run(doctor, capture_output=True)
+              assert missing.returncode == 1 and not db.exists(), missing
+              assert json.loads(missing.stdout)["checks"][0]["check"] == "store.open"
+              subprocess.run([*cli, "init", "--db", str(db)], check=True)
+              subprocess.run(doctor, check=True)
       - name: Run synthetic benchmark
         run: python bench/bench.py
       - name: Record benchmark evidence
