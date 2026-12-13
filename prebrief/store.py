@@ -211,10 +211,27 @@ def default_db_path():
 class Store:
     """SQLite-backed substrate. All methods fail open."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, *, read_only=False):
         self.path = path or default_db_path()
         self._conn = None
         try:
+            if read_only:
+                from pathlib import Path
+                # Do not run setup or migrations before diagnosing a store.
+                # mode=ro (not immutable) also sees committed WAL frames.
+                if path == "":
+                    raise ValueError("empty database path")
+                source = Path(self.path).resolve(strict=True)
+                if not source.is_file():
+                    raise ValueError("expected an existing database file")
+                self._conn = sqlite3.connect(
+                    source.as_uri() + "?mode=ro", uri=True, timeout=10,
+                    isolation_level=None, check_same_thread=False)
+                # Pin one snapshot across checks and detect non-SQLite input
+                # now, rather than returning a cascade of failed checks.
+                self._conn.execute("BEGIN")
+                self._conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+                return
             d = os.path.dirname(os.path.abspath(self.path))
             if d:
                 os.makedirs(d, exist_ok=True)
@@ -228,7 +245,7 @@ class Store:
             self._conn.executescript(_INDEXES)
         except Exception as e:  # fail open: a broken store yields empty reads
             print(f"prebrief store init err: {e}", file=sys.stderr)
-            self._conn = None
+            self.close()
 
     def _migrate(self):
         """Idempotently bring a pre-R2 database up to the isolation schema.

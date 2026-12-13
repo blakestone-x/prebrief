@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -224,6 +226,52 @@ class HookCliIntegration(unittest.TestCase):
                 self.assertEqual(report["status"], "error")
                 checks = {check["check"]: check for check in report["checks"]}
                 self.assertEqual(checks[check_name]["status"], "error")
+
+    def test_doctor_never_creates_a_missing_store(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fallback = root / "healthy.db"
+            Store(str(fallback)).close()
+            for db in (root / "typo.db", root / "missing" / "working-copy.db"):
+                result = self._run_doctor(db, fallback)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "error")
+                self.assertEqual(report["checks"][0]["check"], "store.open")
+                self.assertFalse(db.exists())
+            self.assertFalse((root / "missing").exists())
+
+    def test_doctor_reports_legacy_columns_without_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "legacy #1.db"
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("CREATE TABLE delivery (agent_id TEXT, item_ref TEXT)")
+                conn.execute("INSERT INTO delivery VALUES ('reviewer', 'manual')")
+                conn.commit()
+            before = db.read_bytes()
+            result = self._run_doctor(db, Path(temp) / "unused.db")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+            self.assertIn("delivery.used_at", checks["schema.live_columns"]["detail"])
+            self.assertEqual(db.read_bytes(), before)
+
+    def test_doctor_sees_committed_wal_and_pins_one_read_only_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "live.db"
+            with closing(Store(str(db))) as writer:
+                writer.execute_strict("PRAGMA wal_autocheckpoint=0")
+                writer.execute_strict("PRAGMA wal_checkpoint(TRUNCATE)")
+                writer.execute_strict("INSERT INTO events(kind) VALUES ('first')")
+                self.assertGreater(Path(str(db) + "-wal").stat().st_size, 0)
+                with closing(Store(str(db), read_only=True)) as reader:
+                    writer.execute_strict("INSERT INTO events(kind) VALUES ('second')")
+                    self.assertEqual(reader.execute_strict("SELECT kind FROM events"), [("first",)])
+                    with self.assertRaises(sqlite3.OperationalError):
+                        reader.execute_strict("DELETE FROM events")
+                result = self._run_doctor(db, Path(temp) / "unused.db")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+                self.assertIn("log head 2", checks["projector.cursor"]["detail"])
 
     def test_doctor_checks_live_schema_even_if_migrations_match(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prebrief-schema-") as temp:

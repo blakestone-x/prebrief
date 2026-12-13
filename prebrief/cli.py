@@ -165,10 +165,13 @@ def cmd_enroll(args):
 def cmd_doctor(args):
     """Self-diagnostics against the live database. Exit 1 on any ERROR."""
     from prebrief import doctor
-    text, code = doctor.report(
-        _store(getattr(args, "db", None)),
-        as_json=getattr(args, "json", False),
-    )
+    from prebrief.store import Store
+    # _store() creates parent directories, even for a mistyped path.
+    store = Store(args.db, read_only=True)
+    try:
+        text, code = doctor.report(store, as_json=args.json)
+    finally:
+        store.close()
     print(text)
     return code
 
@@ -384,7 +387,7 @@ def main(argv=None):
                    help="remove our hook commands (others untouched)")
     p.set_defaults(fn=cmd_enroll)
 
-    d = sub.add_parser("doctor", help="self-diagnostic checks against the live db")
+    d = sub.add_parser("doctor", help="read-only checks against an existing store")
     d.add_argument("--db")
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_doctor)

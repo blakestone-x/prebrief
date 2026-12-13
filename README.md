@@ -213,11 +213,12 @@ prebrief enroll /path/to/your/project --remove
 
 The default store is `~/.prebrief/prebrief.db`. Set `PREBRIEF_DB` to use
 another path. `prebrief doctor --db /path/to/scratch.db` selects a specific
-store and exits nonzero when diagnostics report an error. Doctor checks the
-actual store for missing columns. If a diagnostic query fails, it reports an
-error rather than treating the result as empty. Use `--json` for individual
-check results. Opening a store can create or migrate it, so use a copy when
-examining unfamiliar data.
+store. Doctor opens an **existing** database read-only. It never creates the
+store or its directory, migrates columns, or changes the journal mode. SQLite
+may still create or update WAL sidecars (`-wal`, `-shm`). Checks see one
+snapshot, including commits still in the WAL. A missing store, missing columns,
+or a failed diagnostic query reports an error and exits nonzero. Use `--json`
+for individual check results. To create a new store, run `prebrief init`.
 
 Other harnesses can call the Python API and place the resulting string into
 their context. There is no bundled Codex enrollment adapter.
