@@ -168,6 +168,36 @@ class LedgerHonesty(unittest.TestCase):
         self.assertEqual(before, after)
 
     # -- (d) R1 regression wall -------------------------------------------
+    def test_long_event_labels_cannot_block_the_delta_queue(self):
+        compose(self.s, "reader", "sess")
+        kind = "sync\nfinished " + "k" * 2400
+        actor = "agent\r\nworker " + "a" * 2400
+        first = self.s.event(kind, actor, "sess", {"note": "first"})
+        last = self.s.event("observation", "author" + "b" * 2400, "sess", {"note": "second"})
+
+        # Even at the minimum budget the first event fits, but not both.
+        INJ.DELTA_BUDGET = 300
+
+        def watermark():
+            return self.s.sql("SELECT watermark FROM delivery WHERE "
+                              "agent_id='reader' AND item_ref='wm'")[0][0]
+
+        preview = compose(self.s, "reader", "sess", preview=True)
+        self.assertEqual(watermark(), 0)
+        self.assertIn(f"e{first} sync finished ", preview)
+        self.assertIn(" by agent worker ", preview)
+        self.assertIn('"first"', preview)
+        self.assertNotIn('"second"', preview)
+        self.assertEqual(compose(self.s, "reader", "sess"), preview)
+        self.assertEqual(watermark(), first)
+        followup = compose(self.s, "reader", "sess")
+        self.assertIn(f"e{last} observation by author", followup)
+        self.assertIn('"second"', followup)
+        self.assertEqual(watermark(), last)
+        self.assertIn("fleet unchanged", compose(self.s, "reader", "sess"))
+        self.assertEqual(self.s.sql("SELECT kind, actor FROM events WHERE id=?",
+                                    (first,))[0], (kind, actor))
+
     def test_burst_of_20_events_still_fully_delivered(self):
         s = Store(":memory:")
         try:

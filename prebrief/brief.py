@@ -46,9 +46,10 @@ def _ts(epoch=None):
         return "?"
 
 
-def _payload_head(raw, n=60):
+def _line_head(raw, n=60):
     try:
-        return " ".join(str(raw).split())[:n]
+        text = " ".join(str(raw).split())
+        return text if len(text) <= n else text[:n - 3] + "..."
     except Exception:
         return ""
 
@@ -202,7 +203,10 @@ def delta_brief(store, since, project=None):
         return "", since
     out = [f"== FLEET DELTA since {since} =="]
     for r in ev:
-        out.append(f"  e{r[0]} {r[1]} by {r[2]} :: {_payload_head(r[3])}")
+        # Delivery pages by whole lines. Keep each event (including its
+        # labels) on one line that fits even the minimum delta budget.
+        kind, actor = _line_head(r[1], 120), _line_head(r[2], 120)
+        out.append(f"  e{r[0]} {kind} by {actor} :: {_line_head(r[3])}")
     new_wm = int(ev[-1][0])
     return "\n".join(out), new_wm
 
