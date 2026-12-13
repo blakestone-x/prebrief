@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from prebrief import Store, compose, make_decision, open_plan, project_events
+from prebrief import Store, compose, end, heartbeat, make_decision, open_plan, project_events, register
+from prebrief.cli import _assess_stats
 from prebrief.brief import full_brief
 
 
@@ -39,6 +40,36 @@ class BriefGuidanceTests(unittest.TestCase):
         self.assertIn("NEW BUILD", payload)
         self.assertIn("Follow-up build", payload)
         self.assertNotIn("SELECT", payload)
+
+    def test_idle_agents_do_not_crowd_out_live_work(self) -> None:
+        for agent, project in (("running", "alpha"), ("stale", "alpha"), ("other", "beta")):
+            register(self.store, agent, "s", "builder", "review", project)
+        for i in range(8):
+            register(self.store, f"ended-{i}", "s", "builder", "review", "alpha")
+            end(self.store, f"ended-{i}", "s", "alpha")
+        project_events(self.store)
+        self.store.execute_strict("UPDATE awareness SET updated_at=0 WHERE agent_id='stale'")
+
+        payload = compose(self.store, "viewer", "s", project="alpha", preview=True)
+        self.assertIn("LIVE AGENTS (1)", payload)
+        self.assertIn("running [builder/active]", payload)
+        self.assertNotIn("ended-", payload)
+        self.assertNotIn("stale [", payload)
+        self.assertNotIn("other [", payload)
+        self.assertIn("LIVE AGENTS (2)", full_brief(self.store)[0])
+        self.assertEqual(_assess_stats(self.store)["live_agents"], [(2,)])
+        heartbeat(self.store, "stale", [])
+        self.assertIn("LIVE AGENTS (2)", full_brief(self.store, "alpha")[0])
+        self.assertEqual(_assess_stats(self.store)["live_agents"], [(3,)])
+
+    def test_live_agent_limit_shows_scope_total_not_fleet_total(self) -> None:
+        for i in range(10):
+            register(self.store, f"worker-{i}", "s", "builder", "review", "alpha")
+        register(self.store, "other", "s", "builder", "review", "beta")
+        brief, _ = full_brief(self.store, "alpha")
+        self.assertIn("LIVE AGENTS (8 of 10)", brief)
+        self.assertEqual(brief.count("[builder/active]"), 8)
+        self.assertEqual(_assess_stats(self.store)["live_agents"], [(11,)])
 
     def test_operator_view_names_its_scope(self) -> None:
         make_decision(

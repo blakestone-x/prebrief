@@ -72,6 +72,13 @@ def origin_tag(row_project, row_origin, project):
         return "[from project:?] "
 
 
+def live_agent_filter(project=None):
+    """Shared definition of current presence for brief and daily assessment."""
+    own, params = scope_clause(project, shared=False)
+    cutoff = time.time() - 15 * 60
+    return f"status='active' AND updated_at > ? AND {own}", (cutoff,) + params
+
+
 def full_brief(store, project=None):
     """Render the full fleet brief. Returns (text, watermark). Fails open:
     any section that errors is simply absent."""
@@ -96,12 +103,14 @@ def full_brief(store, project=None):
 
     # -- presence: who is alive and what they hold -------------------------
     try:
-        cutoff = time.time() - 15 * 60
+        present, params = live_agent_filter(proj)
         live = store.sql(
-            "SELECT agent_id, role, status, substr(COALESCE(task_head,''),1,60) "
-            f"FROM awareness WHERE updated_at > ? AND {own} "
-            "ORDER BY updated_at DESC LIMIT 8", (cutoff,) + op)
-        out.append(f"\n-- LIVE AGENTS ({len(live)}) --")
+            "SELECT agent_id, role, status, substr(COALESCE(task_head,''),1,60), "
+            f"COUNT(*) OVER () FROM awareness WHERE {present} "
+            "ORDER BY updated_at DESC, agent_id LIMIT 8", params)
+        total = live[0][4] if live else 0
+        count = f"{len(live)} of {total}" if total > len(live) else str(total)
+        out.append(f"\n-- LIVE AGENTS ({count}) --")
         for r in live:
             out.append(f"  {r[0]} [{r[1]}/{r[2]}] {r[3]}")
     except Exception:

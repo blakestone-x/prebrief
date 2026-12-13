@@ -284,6 +284,8 @@ def _one(store, query, params=()):
 
 def _assess_stats(store):
     """Last-24h orchestrator activity, ported from mt_assess.stats()."""
+    from prebrief.brief import live_agent_filter
+
     ev_cut = _ts_cutoff(store, "events", "ts")
     tool_cut = _ts_cutoff(store, "tool_events", "ts")
     del_cut = _ts_cutoff(store, "delivery", "delivered_at")
@@ -306,8 +308,9 @@ def _assess_stats(store):
         "SELECT json_extract(payload,'$.q'), count(*) FROM events "
         "WHERE kind='observation' AND payload LIKE '%traversal%' AND ts>? "
         "GROUP BY 1 ORDER BY 2 DESC LIMIT 3", (ev_cut,))
+    present, params = live_agent_filter()
     s["live_agents"] = _one(store,
-        "SELECT count(*) FROM awareness WHERE status='active'")
+        f"SELECT count(*) FROM awareness WHERE {present}", params)
     return s
 
 

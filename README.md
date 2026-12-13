@@ -127,6 +127,11 @@ each project and fresh context, and keep that ID stable while that context
 continues. Composition records emission before the harness consumes the text;
 the ledger is not an acknowledgment that the model read or used it.
 
+**Live agents** are marked active and have checked in within the last
+15 minutes. The brief shows the eight most recent in scope and the total
+when there are more. The assessment counts the full fleet at report time.
+A heartbeat refreshes presence; ending a session removes it immediately.
+
 **Projection is explicit.** Call `project_events(store)` after log-first
 writes, or run `prebrief project`. The hook does not automatically fold
 pending plan and decision events. Deprecated `client.plan` and
