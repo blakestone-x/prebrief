@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from prebrief import __version__, cli, doctor
+from prebrief import __version__, assert_claim, cli, doctor, project_events
 from prebrief.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -306,6 +306,36 @@ class HookCliIntegration(unittest.TestCase):
             self.assertEqual(checks["projector.cursor"]["status"], "error")
             self.assertIn("last_event_id", checks["projector.cursor"]["detail"])
             self.assertEqual(checks["tenant.labelling"]["status"], "ok")
+
+    def test_doctor_checks_projected_and_legacy_claims_without_exposing_subjects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "claims.db"
+
+            def check(count):
+                before = db.read_bytes()
+                result = self._run_doctor(db, Path(temp) / "unused.db")
+                self.assertEqual(result.returncode, 1 if count else 0, result.stdout)
+                checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+                self.assertEqual(checks["memory.echo"]["status"], "error" if count else "ok")
+                self.assertTrue(checks["memory.echo"]["detail"].startswith(f"{count} "))
+                self.assertNotIn("fixture text", result.stdout)
+                self.assertEqual(db.read_bytes(), before)
+
+            with closing(Store(str(db))) as store:
+                for subject in ("[fleet-context] fixture text", "[fleet-update] fixture text", "ordinary"):
+                    assert_claim(store, "agent", "session", subject, "seen")
+                self.assertEqual(project_events(store)["claim"], 3)
+            check(2)
+            with closing(Store(str(db))) as store:
+                store.execute_strict("CREATE TABLE claims (subject TEXT, status TEXT)")
+                store.execute_strict("INSERT INTO claims VALUES ('fleet-context legacy', 'active')")
+                assert_claim(store, "agent", "session", "moving target", "seen")
+                self.assertEqual(project_events(store)["claim"], 1)
+            check(4)
+            with closing(Store(str(db))) as store:
+                store.execute_strict("UPDATE claim SET status='retired' WHERE subject != 'ordinary'")
+                store.execute_strict("UPDATE claims SET status='retired'")
+            check(0)
 
     def test_doctor_exception_returns_one(self) -> None:
         with mock.patch.object(cli, "cmd_doctor", side_effect=RuntimeError("doctor fault")):

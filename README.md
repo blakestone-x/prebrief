@@ -226,6 +226,11 @@ snapshot, including commits still in the WAL. A missing store, missing columns,
 or a failed diagnostic query reports an error and exits nonzero. Use `--json`
 for individual check results. To create a new store, run `prebrief init`.
 
+`memory.echo` checks current claim subjects in both `claim` and `claims`
+for signs that a brief was fed back into memory, including the hook markers
+`[fleet-context]` and `[fleet-update]`. It reports a count, not the claim
+text. Review matches before retiring anything: a marker is a clue, not proof.
+
 Other harnesses can call the Python API and place the resulting string into
 their context. There is no bundled Codex enrollment adapter.
 

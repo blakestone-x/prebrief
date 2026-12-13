@@ -113,21 +113,23 @@ def run(store):
     except Exception as e:
         out.append(_check("delivery.effectiveness", ERROR, f"uncheckable: {e}"))
 
-    # 5. echo detection — the substrate must not re-ingest its own briefs
+    # 5. The projector creates claim (status asserted), but can also
+    # write to a pre-existing claims table. Inspect both without creating one.
     try:
-        has = store.execute_strict("SELECT name FROM sqlite_master WHERE type='table' AND name='claims'")
-        if not has:
-            out.append(_check("memory.echo", OK, "no claims table yet (nothing extracted)"))
-            raise StopIteration
-        r = store.execute_strict("SELECT COUNT(*) FROM claims WHERE status='active' AND "
-                                 "(subject LIKE 'fleet-context%' OR subject LIKE '%moving target%')")
-        echoes = int(r[0][0]) if r else 0
+        tables = {row[0] for row in store.execute_strict(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('claim','claims')")}
+        echoes = 0
+        for table in ("claim", "claims"):
+            if table in tables:
+                echoes += store.execute_strict(
+                    f"SELECT COUNT(*) FROM {table} WHERE status IN ('asserted','active') AND "
+                    "(subject LIKE '[fleet-context]%' OR subject LIKE '[fleet-update]%' OR "
+                    "subject LIKE 'fleet-context%' OR subject LIKE '%moving target%')")[0][0]
         out.append(_check(
             "memory.echo", OK if echoes == 0 else ERROR,
-            f"{echoes} active claims derived from our own injected brief",
-            "retire them and check the extractor's echo guard" if echoes else ""))
-    except StopIteration:
-        pass
+            f"{echoes} possible brief echoes in current claim subjects" if tables else
+            "no claims table yet (nothing extracted)",
+            "review matching claims and check the extractor's echo guard" if echoes else ""))
     except Exception as e:
         out.append(_check("memory.echo", ERROR, f"uncheckable: {e}"))
 
