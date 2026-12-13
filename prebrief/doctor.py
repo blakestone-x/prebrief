@@ -45,14 +45,8 @@ def run(store):
     # Migration parity checks the code, not the actual database. Capture
     # uses fail-open reads; diagnostics must distinguish SQL errors from [].
     try:
-        from .store import declared_columns
-        required = declared_columns()
-        actual = {
-            table: {row[1].lower() for row in store.execute_strict(f"PRAGMA table_info({table})")}
-            for table in sorted({table for table, _ in required})
-        }
-        missing = [f"{table}.{column}" for table, column in required
-                   if column.lower() not in actual[table]]
+        from .store import missing_columns
+        missing = missing_columns(store)
         out.append(_check(
             "schema.live_columns", ERROR if missing else OK,
             "missing columns: " + ", ".join(missing) if missing else

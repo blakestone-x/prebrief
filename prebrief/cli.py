@@ -15,7 +15,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Doctor, backup, project and rebuild return nonzero on failure.
+Init, doctor, backup, project and rebuild return nonzero on failure.
 """
 import argparse
 import json
@@ -66,9 +66,20 @@ def _is_ours(hook):
 # ---------------------------------------------------------------- subcommands
 
 def cmd_init(args):
-    path = _db_path(args.db)
-    _store(args.db)  # instantiation creates tables (WAL mode)
-    print(f"prebrief store ready: {path}")
+    from prebrief.store import missing_columns
+
+    if args.db == "":
+        raise ValueError("empty database path")
+    store = _store(args.db)
+    try:
+        # Store deliberately fails open for capture. Setup scripts need a
+        # real failure if opening or migrating the database did not work.
+        missing = missing_columns(store)
+        if missing:
+            raise RuntimeError("missing columns: " + ", ".join(missing) + "; run prebrief doctor")
+        print(f"prebrief store ready: {store.path}")
+    finally:
+        store.close()
 
 
 def cmd_backup(args):
@@ -438,7 +449,7 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        return 1 if args.cmd in ("doctor", "backup", "project", "rebuild") else 0
+        return 1 if args.cmd in ("init", "doctor", "backup", "project", "rebuild") else 0
     return int(result or 0)
 
 

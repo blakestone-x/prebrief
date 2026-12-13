@@ -184,6 +184,10 @@ prebrief init
 prebrief enroll /path/to/your/project
 ```
 
+Only enroll after `prebrief init` reports the store is ready. It exits nonzero
+if the database cannot be opened or required columns are still missing after
+setup. Use `prebrief doctor` for the full read-only diagnosis.
+
 On Windows, the project argument can be a quoted path such as
 `"C:\path\to\my-project"`. Enrollment updates that project's
 `.claude/settings.json`, backs up existing settings before each

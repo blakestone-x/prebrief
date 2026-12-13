@@ -149,6 +149,17 @@ def declared_columns(ddl=None):
     return out
 
 
+def missing_columns(store):
+    """Compare the live schema to the declared one, propagating read errors."""
+    required = declared_columns()
+    actual = {
+        table: {row[1].lower() for row in store.execute_strict(f"PRAGMA table_info({table})")}
+        for table in sorted({table for table, _ in required})
+    }
+    return [f"{table}.{column}" for table, column in required
+            if column.lower() not in actual[table]]
+
+
 def migration_gaps():
     """Schema columns that no migration adds to a legacy database.
 
