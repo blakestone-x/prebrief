@@ -296,18 +296,31 @@ def _assess_stats(store):
     s["deliveries"] = _one(store,
         "SELECT count(*), count(DISTINCT agent_id) FROM delivery "
         "WHERE delivered_at>?", (del_cut,))
+    # Legacy rows can be truncated. Guard JSON functions with CASE rather
+    # than relying on SQL predicate order. Only client.traverse's boolean
+    # marker counts; a previous assessment can mention "traversal" in prose.
+    traversals = """
+        WITH observations AS (
+            SELECT CASE WHEN json_valid(payload) THEN payload END AS body
+            FROM events WHERE kind='observation' AND ts>?
+        ), traversals AS (
+            SELECT CASE WHEN json_type(body,'$.q')='text'
+                        THEN trim(json_extract(body,'$.q'), char(9,10,13,32))
+                   END AS question
+            FROM observations WHERE json_type(body,'$.traversal')='true'
+        )
+    """
     s["traversals"] = _one(store,
-        "SELECT count(*) FROM events WHERE kind='observation' "
-        "AND payload LIKE '%traversal%' AND ts>?", (ev_cut,))
+        traversals + "SELECT count(*) FROM traversals", (ev_cut,))
     s["open_decisions"] = _one(store,
         "SELECT count(*) FROM decision WHERE status='standing'")
     s["tool_errors"] = _one(store,
         "SELECT coalesce(sum(is_error),0), count(*) FROM tool_events "
         "WHERE ts>?", (tool_cut,))
     s["top_asked"] = _one(store,
-        "SELECT json_extract(payload,'$.q'), count(*) FROM events "
-        "WHERE kind='observation' AND payload LIKE '%traversal%' AND ts>? "
-        "GROUP BY 1 ORDER BY 2 DESC LIMIT 3", (ev_cut,))
+        traversals + "SELECT question, count(*) FROM traversals "
+        "WHERE question <> '' GROUP BY question "
+        "ORDER BY count(*) DESC, question LIMIT 3", (ev_cut,))
     present, params = live_agent_filter()
     s["live_agents"] = _one(store,
         f"SELECT count(*) FROM awareness WHERE {present}", params)
