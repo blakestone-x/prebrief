@@ -15,7 +15,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Init, doctor, backup, project and rebuild return nonzero on failure.
+Init, enroll, doctor, backup, project and rebuild return nonzero on failure.
 """
 import argparse
 import json
@@ -119,6 +119,17 @@ def cmd_backup(args):
     print(f"prebrief backup ready (all projects): {dest}")
 
 
+def _settings_object(pairs):
+    """Reject duplicate keys at any depth before rewriting settings.json."""
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate key {key!r} in .claude/settings.json; "
+                             "merge the entries before retrying")
+        obj[key] = value
+    return obj
+
+
 def cmd_enroll(args):
     """Additively merge our hook into <project_dir>/.claude/settings.json.
 
@@ -133,7 +144,7 @@ def cmd_enroll(args):
     existing = os.path.exists(p)
     if existing:
         with open(p, encoding="utf-8") as f:
-            cfg = json.load(f)
+            cfg = json.load(f, object_pairs_hook=_settings_object)
     hooks = cfg.setdefault("hooks", {})
     cmd = _hook_command()
     changed = False
@@ -465,7 +476,7 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        return 1 if args.cmd in ("init", "doctor", "backup", "project", "rebuild") else 0
+        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "project", "rebuild") else 0
     return int(result or 0)
 
 

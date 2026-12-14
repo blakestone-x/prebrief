@@ -204,7 +204,9 @@ On Windows, the project argument can be a quoted path such as
 `.claude/settings.json`, backs up existing settings before each
 change, and leaves unrelated hooks in place. Removing Prebrief preserves
 other hooks even when they share its matcher group. Repeating either operation
-without a change creates no backup.
+without a change creates no backup. Enrollment and removal exit nonzero on
+failure. If settings contain malformed JSON or duplicate keys, neither command
+rewrites the file or creates a backup. Resolve the conflicting entries first.
 
 The generated command uses the enrolling Python interpreter;
 keep that environment in place, or remove and re-enroll after moving it.

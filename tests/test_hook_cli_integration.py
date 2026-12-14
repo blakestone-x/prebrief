@@ -163,6 +163,29 @@ class HookCliIntegration(unittest.TestCase):
                 self.assertEqual(len(backups), 1)
                 self.assertEqual(json.loads(backups[0].read_text(encoding="utf-8")), original)
 
+    def test_enroll_rejects_ambiguous_or_unreadable_json_before_editing(self) -> None:
+        ours = json.dumps({"hooks": [{"type": "command", "command": cli._hook_command()}]})
+        # The last Stop contains our hook, so a last-key-wins parser would
+        # discard the first group on both enrollment and removal.
+        duplicate = ('{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep"}]}],'
+                     '"Stop":[' + ours + ']}}')
+        for raw, error in [(duplicate, "duplicate key 'Stop'"), ('{"hooks":', "Expecting value")]:
+            for flags in ([], ["--remove"]):
+                with self.subTest(error=error, flags=flags), tempfile.TemporaryDirectory() as temp:
+                    settings = Path(temp) / ".claude" / "settings.json"
+                    settings.parent.mkdir()
+                    settings.write_bytes(raw.encode())
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief.cli", "enroll", temp, *flags],
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(error, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(settings.read_bytes(), raw.encode())
+                    self.assertEqual(list(settings.parent.iterdir()), [settings])
+
     def test_enroll_remove_keeps_both_backups_in_same_second(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prebrief-backup-") as temp:
             settings = Path(temp) / ".claude" / "settings.json"
