@@ -185,8 +185,10 @@ pending updates, use the same agent ID and project as the recipient:
 prebrief payload billing:reviewer:context-1 review-session --project billing --task "billing export" --db scratch.db --preview
 ```
 
-Use an existing store with projected data. As with other commands, opening
-the store can create or migrate it. `--preview` (or `compose(..., preview=True)`
+Use an existing store with projected data. The CLI preview opens one read-only
+snapshot, including committed WAL data. A missing store or missing schema
+columns cause a nonzero exit instead of creating or migrating the database.
+SQLite may still create WAL sidecars. `--preview` (or `compose(..., preview=True)`
 in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
 can differ. Without `--preview`, printing a payload records delivery.

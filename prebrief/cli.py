@@ -15,7 +15,8 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Init, enroll, doctor, backup, project and rebuild return nonzero on failure.
+Init, enroll, doctor, backup, project, rebuild and payload --preview
+return nonzero on command errors.
 """
 import argparse
 import json
@@ -209,8 +210,12 @@ def cmd_brief(args):
 
 def cmd_payload(args):
     from prebrief import inject
-    store = _store(args.db)
+    from prebrief.store import Store, missing_columns
+    # Inspect one snapshot, never bootstrap or migrate a preview target.
+    store = Store(args.db, read_only=True) if args.preview else _store(args.db)
     try:
+        if args.preview and missing_columns(store):
+            raise RuntimeError("incomplete store schema; run prebrief doctor")
         print(inject.compose(store, args.agent, args.session,
                              role=args.role, task=args.task,
                              project=args.project, preview=args.preview))
@@ -446,7 +451,7 @@ def main(argv=None):
     p.add_argument("session")
     p.add_argument("--db", default=None, help="store path override")
     p.add_argument("--preview", action="store_true",
-                   help="inspect without recording delivery or using local-model curation")
+                   help="inspect an existing store read-only without delivery or model curation")
     p.add_argument("--role", default="builder")
     p.add_argument("--task", default="")
     p.add_argument("--project", default="default",
@@ -476,6 +481,8 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
+        if args.cmd == "payload" and args.preview:
+            return 1
         return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "project", "rebuild") else 0
     return int(result or 0)
 

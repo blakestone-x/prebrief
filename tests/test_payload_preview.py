@@ -1,5 +1,6 @@
 """Preview a recipient's next payload without consuming any delivery."""
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,32 @@ from prebrief import Store, compose, make_decision, project_events
 
 
 class PayloadPreview(unittest.TestCase):
+    def test_cli_preview_rejects_missing_and_incomplete_stores_without_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "typo" / "scratch.db"
+            legacy = Path(tmp) / "legacy.db"
+            conn = sqlite3.connect(legacy)
+            conn.execute("CREATE TABLE decision (id INTEGER PRIMARY KEY)")
+            conn.close()
+            before = legacy.read_bytes()
+            fallback = Path(tmp) / "unused.db"
+            for path in (str(missing), str(legacy), ""):
+                with self.subTest(path=path):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief.cli", "payload", "reviewer", "session",
+                         "--preview", "--db", path],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PREBRIEF_DB": str(fallback)},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("prebrief payload:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(missing.parent.exists())
+            self.assertEqual(legacy.read_bytes(), before)
+            self.assertFalse(fallback.exists())
+
     def test_cli_preview_preserves_first_contact_and_delta(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "example.db"
