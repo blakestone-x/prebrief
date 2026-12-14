@@ -237,6 +237,13 @@ prebrief brief --project my-project
 prebrief enroll /path/to/your/project --remove
 ```
 
+`prebrief brief --db scratch.db --project my-project` reads one snapshot
+without creating or migrating the store. Omit `--project` for the operator
+view across **all projects**. Missing or incomplete stores now exit nonzero
+instead of looking like an empty fleet. Run `prebrief init` to create a new
+store intentionally. Individual brief sections remain best-effort; use
+`doctor` for diagnostics. The WAL sidecar caveat below applies to both commands.
+
 The default store is `~/.prebrief/prebrief.db`. Set `PREBRIEF_DB` to use
 another path. `prebrief doctor --db /path/to/scratch.db` selects a specific
 store. Doctor opens an **existing** database read-only. It never creates the

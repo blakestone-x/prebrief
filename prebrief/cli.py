@@ -6,7 +6,7 @@ Subcommands:
   enroll  <project_dir> [--remove]         additively wire the hook into
                                            .claude/settings.json (idempotent,
                                            never clobbers, backup kept)
-  brief                                    print the current full fleet brief
+  brief   [--db PATH] [--project NAME]     inspect an existing fleet store
   payload <agent> <session> [--preview]    print or preview the injection
   assess                                   24h stats + optional local-model
                                            verdict -> report + observation event
@@ -15,7 +15,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Init, enroll, doctor, backup, project, rebuild and payload --preview
+Init, enroll, doctor, backup, brief, project, rebuild and payload --preview
 return nonzero on command errors.
 """
 import argparse
@@ -203,7 +203,14 @@ def cmd_brief(args):
     from prebrief import brief
     # No --project = the operator view (every tenant). Agents never get this
     # path; they go through inject.compose, which is always project-scoped.
-    text, wm = brief.full_brief(_store(), project=getattr(args, "project", None))
+    from prebrief.store import Store, missing_columns
+    store = Store(args.db, read_only=True)
+    try:
+        if missing_columns(store):
+            raise RuntimeError("incomplete store schema; run prebrief doctor")
+        text, wm = brief.full_brief(store, project=args.project)
+    finally:
+        store.close()
     print(text)
     print(f"(watermark {wm})", file=sys.stderr)
 
@@ -441,7 +448,8 @@ def main(argv=None):
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_doctor)
 
-    p = sub.add_parser("brief", help="print the current full fleet brief")
+    p = sub.add_parser("brief", help="read a fleet brief from an existing store")
+    p.add_argument("--db", help="store to inspect read-only (default: configured store)")
     p.add_argument("--project", default=None,
                    help="scope to one project (default: all — operator view)")
     p.set_defaults(fn=cmd_brief)
@@ -483,7 +491,7 @@ def main(argv=None):
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
         if args.cmd == "payload" and args.preview:
             return 1
-        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "project", "rebuild") else 0
+        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "project", "rebuild") else 0
     return int(result or 0)
 
 
