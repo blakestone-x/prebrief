@@ -231,13 +231,18 @@ def attention(store, limit=4, hours=24, project=None):
                 p = json.loads(raw)
             except Exception:
                 continue
-            if not p.get("traversal"):
+            # Match assessment: only an explicit JSON true marks a
+            # traversal. Other observations need not even be objects.
+            if not isinstance(p, dict) or p.get("traversal") is not True:
                 continue
-            q = str(p.get("q", "")).strip()
+            question = p.get("q")
+            if not isinstance(question, str):
+                continue
+            q = question.strip()
             if q:
                 counts[q] = counts.get(q, 0) + 1
         top = sorted(counts.items(), key=lambda kv: -kv[1])[:limit]
-        lines = [f"  {n}x :: {q[:90]}" for q, n in top]
+        lines = [f"  {n}x :: {_line_head(q, 90)}" for q, n in top]
     except Exception:
         pass
     return lines
