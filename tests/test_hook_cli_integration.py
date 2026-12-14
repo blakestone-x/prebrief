@@ -101,6 +101,33 @@ class HookCliIntegration(unittest.TestCase):
             payload = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
             self.assertIn("project 'cwd-project'", payload)
 
+    def test_enroll_requires_an_explicit_existing_directory(self) -> None:
+        for target in ("", "typo/project", "a-file"):
+            for flags in ([], ["--remove"]):
+                with self.subTest(target=target, flags=flags), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    (root / "a-file").touch()
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief.cli", "enroll", target, *flags],
+                        cwd=temp, env=self._env(root / "test.db", "target-tests"),
+                        capture_output=True, text=True, encoding="utf-8", timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("existing project directory", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(list(root.iterdir()), [root / "a-file"])
+
+    def test_enroll_dot_targets_current_project(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            result = subprocess.run(
+                [sys.executable, "-m", "prebrief.cli", "enroll", "."],
+                cwd=temp, env=self._env(root / "test.db", "target-tests"),
+                capture_output=True, text=True, encoding="utf-8", timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / ".claude" / "settings.json").is_file())
+
     def test_enrolled_command_uses_current_python_and_runs_unchanged(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prebrief-enroll-") as temp:
             root = Path(temp)

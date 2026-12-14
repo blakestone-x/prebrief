@@ -138,7 +138,11 @@ def cmd_enroll(args):
     appended as one extra matcher group per event, running twice is a no-op,
     and a timestamped backup is kept beside settings.json before any write.
     """
-    proj = os.path.abspath(args.project_dir)
+    # An empty shell variable must not silently select the working directory.
+    if not args.project_dir or not os.path.isdir(args.project_dir):
+        raise ValueError(f"expected an existing project directory, got {args.project_dir!r}; "
+                         "use '.' for the current directory")
+    proj = os.path.realpath(args.project_dir)
     d = os.path.join(proj, ".claude")
     p = os.path.join(d, "settings.json")
     cfg = {}
@@ -171,7 +175,8 @@ def cmd_enroll(args):
                                       "timeout": tmo}]})
             changed = True
     if changed:
-        os.makedirs(d, exist_ok=True)
+        if not os.path.isdir(d):
+            os.mkdir(d)  # Only create .claude, never a project tree.
         if existing:
             # Never replace the original backup on rapid enroll/remove cycles.
             prefix = "settings.json.pre-prebrief-" + time.strftime("%Y%m%d%H%M%S-")
@@ -438,7 +443,7 @@ def main(argv=None):
 
     p = sub.add_parser("enroll",
                        help="wire the hook into a project's .claude/settings.json")
-    p.add_argument("project_dir")
+    p.add_argument("project_dir", help="existing project directory (. for current)")
     p.add_argument("--remove", action="store_true",
                    help="remove our hook commands (others untouched)")
     p.set_defaults(fn=cmd_enroll)

@@ -206,6 +206,10 @@ Only enroll after `prebrief init` reports the store is ready. It exits nonzero
 if the database cannot be opened or required columns are still missing after
 setup. Use `prebrief doctor` for the full read-only diagnosis.
 
+Enrollment and removal require an existing project directory. Use
+`prebrief enroll .` for the current directory. An empty argument or a missing
+path exits nonzero without creating a project or changing settings.
+
 On Windows, the project argument can be a quoted path such as
 `"C:\path\to\my-project"`. Enrollment updates that project's
 `.claude/settings.json`, backs up existing settings before each
