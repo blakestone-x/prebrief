@@ -80,6 +80,13 @@ def live_agent_filter(project=None):
     return f"status='active' AND updated_at > ? AND {own}", (cutoff,) + params
 
 
+def _overflow(rows):
+    """The last column is the scoped total before LIMIT."""
+    if rows and rows[0][-1] > len(rows):
+        return f"{len(rows)} of {rows[0][-1]}"
+    return ""
+
+
 def full_brief(store, project=None):
     """Render the full fleet brief. Returns (text, watermark). Fails open:
     any section that errors is simply absent."""
@@ -109,8 +116,7 @@ def full_brief(store, project=None):
             "SELECT agent_id, role, status, substr(COALESCE(task_head,''),1,60), "
             f"COUNT(*) OVER () FROM awareness WHERE {present} "
             "ORDER BY updated_at DESC, agent_id LIMIT 8", params)
-        total = live[0][4] if live else 0
-        count = f"{len(live)} of {total}" if total > len(live) else str(total)
+        count = _overflow(live) or str(len(live))
         out.append(f"\n-- LIVE AGENTS ({count}) --")
         for r in live:
             out.append(f"  {r[0]} [{r[1]}/{r[2]}] {r[3]}")
@@ -123,12 +129,13 @@ def full_brief(store, project=None):
             "SELECT n.id, n.title, "
             "SUM(CASE WHEN c.status='open' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN c.status='done' THEN 1 ELSE 0 END), "
-            "COALESCE(n.project,'default'), COALESCE(n.origin,'') "
+            "COALESCE(n.project,'default'), COALESCE(n.origin,''), COUNT(*) OVER () "
             "FROM plan_node n LEFT JOIN plan_node c ON c.root_id = n.id "
             "WHERE n.kind='goal' AND n.status NOT IN ('done','abandoned') "
             f"AND {nscoped} "
             "GROUP BY n.id, n.title ORDER BY n.id DESC LIMIT 5", nsp)
-        out.append("\n-- ACTIVE BUILDS --")
+        count = _overflow(builds)
+        out.append(f"\n-- ACTIVE BUILDS ({count}) --" if count else "\n-- ACTIVE BUILDS --")
         for r in builds:
             tag = origin_tag(r[4], r[5], proj)
             out.append(
@@ -141,11 +148,13 @@ def full_brief(store, project=None):
     try:
         decs = store.sql(
             "SELECT id, subject, substr(COALESCE(choice,''),1,70), "
-            "COALESCE(project,'default'), COALESCE(origin,'') FROM decision "
+            "COALESCE(project,'default'), COALESCE(origin,''), COUNT(*) OVER () FROM decision "
             f"WHERE status='standing' AND {scoped} "
             "ORDER BY id DESC LIMIT 5", sp)
         if decs:
-            out.append("-- STANDING DECISIONS (newest) --")
+            count = _overflow(decs)
+            newest = f"newest {count}" if count else "newest"
+            out.append(f"-- STANDING DECISIONS ({newest}) --")
             for r in decs:
                 out.append(f"  {origin_tag(r[3], r[4], proj)}d{r[0]} "
                            f"[{r[1]}] {r[2]}")

@@ -71,6 +71,30 @@ class BriefGuidanceTests(unittest.TestCase):
         self.assertEqual(brief.count("[builder/active]"), 8)
         self.assertEqual(_assess_stats(self.store)["live_agents"], [(11,)])
 
+    def test_capped_sections_count_only_visible_goals_and_standing_decisions(self) -> None:
+        for i in range(4):
+            self.add_build(f"Build {i}")
+        for i in range(6):
+            make_decision(self.store, "lead", "s", f"Rule {i}", "yes", project="alpha")
+        for shared, label in ((0, "Private"), (1, "Shared")):
+            root = open_plan(self.store, "lead", "s", label, project="beta", shared=shared)
+            make_decision(self.store, "lead", "s", label, "yes", project="beta", shared=shared)
+        for i in range(3):
+            open_plan(self.store, "lead", "s", f"Child {i}", kind="step",
+                      root_id=root, project="beta", shared=1)
+        open_plan(self.store, "lead", "s", "Closed", status="done", project="alpha")
+        project_events(self.store)
+
+        brief = compose(self.store, "reader", "s", project="alpha", preview=True)
+        self.assertIn("ACTIVE BUILDS (5 of 6)", brief)
+        self.assertIn("STANDING DECISIONS (newest 5 of 7)", brief)
+        self.assertEqual(brief.count("Shared"), 2)
+        for omitted in ("Private", "Closed", "Initial build", "Rule 0", "Rule 1"):
+            self.assertNotIn(omitted, brief)
+        fleet, _ = full_brief(self.store)
+        self.assertIn("ACTIVE BUILDS (5 of 7)", fleet)
+        self.assertIn("STANDING DECISIONS (newest 5 of 8)", fleet)
+
     def test_operator_view_names_its_scope(self) -> None:
         make_decision(
             self.store, "other", "session", "beta setting", "visible to operator",

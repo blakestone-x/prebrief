@@ -132,6 +132,11 @@ the ledger is not an acknowledgment that the model read or used it.
 when there are more. The assessment counts the full fleet at report time.
 A heartbeat refreshes presence; ending a session removes it immediately.
 
+**Active builds and standing decisions.** The full brief selects the newest
+five of each by ID. If more qualify, the heading shows the total in scope.
+For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
+Project totals include explicitly shared rows from other projects.
+
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if
 encoding fails or the limit is exceeded. Check the returned event ID before
