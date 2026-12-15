@@ -70,3 +70,39 @@ class StatsCLI(unittest.TestCase):
         with patch("prebrief.store.missing_columns", return_value=[]), \
                 patch.object(Store, "execute_strict", side_effect=sqlite3.Error("failed")):
             self.stats("--db", str(self.db), expected=1)
+
+    def test_mixed_timestamps_are_counted_per_row_not_by_latest_type(self):
+        store = Store(str(self.db))
+        self.addCleanup(store.close)
+        now = 1800000000
+        local = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - 3600))
+        utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 7200))
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 90000))
+        stamps = [now, now - 86400, now + 1, local, utc, old, "invalid"]
+        for i, stamp in enumerate(stamps):
+            store.execute_strict("INSERT INTO events(kind, ts) VALUES('session.start', ?)",
+                                 (stamp,))
+            store.execute_strict("INSERT INTO tool_events(ts, is_error) VALUES(?, 1)",
+                                 (stamps[-1-i],))
+            store.execute_strict("INSERT INTO delivery(agent_id,item_ref,delivered_at) "
+                                 "VALUES(?, 'item', ?)", (str(i), stamp))
+            store.execute_strict("INSERT INTO events(kind, ts, payload) "
+                                 "VALUES('observation', ?, ?)",
+                                 (stamp, json.dumps({"traversal": True, "q": str(i)})))
+        with patch.object(time, "time", return_value=now):
+            day = self.stats()["last_24h"]
+            self.assertEqual(day, dict.fromkeys(day, 3))
+            self.assertEqual(cli._assess_stats(store)["top_asked"],
+                             [("0", 1), ("3", 1), ("4", 1)])
+
+    def test_legacy_text_column_respects_offsets_and_numeric_strings(self):
+        store = Store(str(self.db))
+        self.addCleanup(store.close)
+        store.execute_strict("ALTER TABLE tool_events RENAME COLUMN ts TO old_ts")
+        store.execute_strict("ALTER TABLE tool_events ADD COLUMN ts TEXT")
+        for stamp in ("2027-01-15T13:00:00+06:00", "2027-01-14T03:00:00-06:00",
+                      "1800000000", "1799913600", "invalid"):
+            store.execute_strict("INSERT INTO tool_events(ts) VALUES(?)", (stamp,))
+        # 2027-01-15 08:00 UTC. Both offset stamps are inside the window.
+        with patch.object(time, "time", return_value=1800000000):
+            self.assertEqual(self.stats()["last_24h"]["tool_events"], 3)

@@ -288,17 +288,30 @@ def cmd_rebuild(args):
 
 # ------------------------------------------------------------------- assess
 
-def _ts_cutoff(query, table, col):
-    """A 24h-ago cutoff matching however `col` is stored (epoch or ISO text).
+def _in_window(col):
+    """SQLite predicate with ?1 (exclusive start) and ?2 (inclusive end).
 
-    Inspects the newest value's type; defaults to epoch seconds when the
-    table is empty. Strict readers propagate query failures.
+    Keep the epoch range indexable. Legacy ISO strings may coexist with
+    numeric timestamps, even on a REAL column. Interpret naive ISO as local,
+    as before; let SQLite honor explicit UTC and numeric offsets directly.
     """
-    epoch = time.time() - 86400
-    rows = query(f"SELECT {col} FROM {table} ORDER BY rowid DESC LIMIT 1")
-    if rows and isinstance(rows[0][0], str):
-        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(epoch))
-    return epoch
+    iso = f"""CASE WHEN {col} LIKE '%Z' OR {col} GLOB '*[+-]??:??'
+                   THEN julianday({col})
+                   ELSE julianday({col}, 'utc') END"""
+    return f"""(
+        ({col} > ?1 AND {col} <= ?2 AND typeof({col}) IN ('integer','real'))
+        OR ({col} >= '' AND typeof({col}) = 'text' AND
+            CASE
+                WHEN {col} LIKE '____-__-__%' THEN
+                    {iso} > julianday(?1, 'unixepoch') AND
+                    {iso} <= julianday(?2, 'unixepoch')
+                WHEN json_valid({col}) THEN
+                    json_type({col}) IN ('integer','real') AND
+                    CAST({col} AS REAL) > ?1 AND CAST({col} AS REAL) <= ?2
+            END
+        )
+    )"""
+
 
 
 def _assess_stats(store, *, counts_only=False):
@@ -306,23 +319,23 @@ def _assess_stats(store, *, counts_only=False):
     from prebrief.brief import live_agent_filter
 
     query = store.execute_strict if counts_only else store.sql
-    ev_cut = _ts_cutoff(query, "events", "ts")
-    tool_cut = _ts_cutoff(query, "tool_events", "ts")
-    del_cut = _ts_cutoff(query, "delivery", "delivered_at")
+    now = time.time()
+    window = (now - 86400, now)
+    recent = _in_window("ts")
     s = {}
     s["sessions_started"] = query(
-        "SELECT count(*) FROM events WHERE kind='session.start' AND ts>?",
-        (ev_cut,))
+        f"SELECT count(*) FROM events WHERE kind='session.start' AND {recent}",
+        window)
     s["deliveries"] = query(
         "SELECT count(*), count(DISTINCT agent_id) FROM delivery "
-        "WHERE delivered_at>?", (del_cut,))
+        f"WHERE {_in_window('delivered_at')}", window)
     # Legacy rows can be truncated. Guard JSON functions with CASE rather
     # than relying on SQL predicate order. Only client.traverse's boolean
     # marker counts; a previous assessment can mention "traversal" in prose.
-    traversals = """
+    traversals = f"""
         WITH observations AS (
             SELECT CASE WHEN json_valid(payload) THEN payload END AS body
-            FROM events WHERE kind='observation' AND ts>?
+            FROM events WHERE kind='observation' AND {recent}
         ), traversals AS (
             SELECT CASE WHEN json_type(body,'$.q')='text'
                         THEN trim(json_extract(body,'$.q'), char(9,10,13,32))
@@ -331,17 +344,17 @@ def _assess_stats(store, *, counts_only=False):
         )
     """
     s["traversals"] = query(
-        traversals + "SELECT count(*) FROM traversals", (ev_cut,))
+        traversals + "SELECT count(*) FROM traversals", window)
     s["open_decisions"] = query(
         "SELECT count(*) FROM decision WHERE status='standing'")
     s["tool_errors"] = query(
         "SELECT coalesce(sum(is_error),0), count(*) FROM tool_events "
-        "WHERE ts>?", (tool_cut,))
+        f"WHERE {recent}", window)
     if not counts_only:
         s["top_asked"] = query(
             traversals + "SELECT question, count(*) FROM traversals "
             "WHERE question <> '' GROUP BY question "
-            "ORDER BY count(*) DESC, question LIMIT 3", (ev_cut,))
+            "ORDER BY count(*) DESC, question LIMIT 3", window)
     present, params = live_agent_filter()
     s["live_agents"] = query(
         f"SELECT count(*) FROM awareness WHERE {present}", params)

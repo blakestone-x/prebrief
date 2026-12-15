@@ -136,7 +136,10 @@ A heartbeat refreshes presence; ending a session removes it immediately.
 (or omit `--db` to use the configured store). JSON separates `last_24h`
 (session starts, deliveries, distinct recipients, traversals, tool events
 and errors) from `current` (live agents and standing decisions). Counts
-span **all projects** and exclude question text. Unlike `assess`, this
+span **all projects** and exclude question text. Both `stats` and `assess`
+count activity after the 24-hour cutoff through the report time, even
+when epoch seconds and legacy ISO timestamps coexist. ISO timestamps
+without an offset use the local time zone. Unlike `assess`, this
 read-only command skips Ollama, report files and observation writes.
 Missing or incomplete stores return a nonzero exit instead of zero counts.
 
