@@ -8,6 +8,7 @@ Subcommands:
                                            never clobbers, backup kept)
   brief   [--db PATH] [--project NAME]     inspect an existing fleet store
   payload <agent> <session> [--preview]    print or preview the injection
+  stats   [--db PATH]                      offline fleet counts as JSON
   assess                                   24h stats + optional local-model
                                            verdict -> report + observation event
   project [--db PATH] [--upto ID]          fold pending events into projections
@@ -15,7 +16,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Init, enroll, doctor, backup, brief, project, rebuild and payload --preview
+Init, enroll, doctor, backup, brief, stats, project, rebuild and payload --preview
 return nonzero on command errors.
 """
 import argparse
@@ -285,43 +286,32 @@ def cmd_rebuild(args):
 
 # ------------------------------------------------------------------- assess
 
-def _ts_cutoff(store, table, col):
+def _ts_cutoff(query, table, col):
     """A 24h-ago cutoff matching however `col` is stored (epoch or ISO text).
 
     Inspects the newest value's type; defaults to epoch seconds when the
-    table is empty or unreadable.
+    table is empty. Strict readers propagate query failures.
     """
     epoch = time.time() - 86400
-    try:
-        rows = store.sql(f"SELECT {col} FROM {table} ORDER BY rowid DESC LIMIT 1")
-        if rows and isinstance(rows[0][0], str):
-            return time.strftime("%Y-%m-%dT%H:%M:%S",
-                                 time.localtime(epoch))
-    except Exception:
-        pass
+    rows = query(f"SELECT {col} FROM {table} ORDER BY rowid DESC LIMIT 1")
+    if rows and isinstance(rows[0][0], str):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(epoch))
     return epoch
 
 
-def _one(store, query, params=()):
-    """Run a stats query, degrading to 'n/a' on any error (fail open)."""
-    try:
-        return store.sql(query, params)
-    except Exception:
-        return "n/a"
-
-
-def _assess_stats(store):
-    """Last-24h orchestrator activity, ported from mt_assess.stats()."""
+def _assess_stats(store, *, counts_only=False):
+    """Last-24h activity. Offline counts must not hide a failed read."""
     from prebrief.brief import live_agent_filter
 
-    ev_cut = _ts_cutoff(store, "events", "ts")
-    tool_cut = _ts_cutoff(store, "tool_events", "ts")
-    del_cut = _ts_cutoff(store, "delivery", "delivered_at")
+    query = store.execute_strict if counts_only else store.sql
+    ev_cut = _ts_cutoff(query, "events", "ts")
+    tool_cut = _ts_cutoff(query, "tool_events", "ts")
+    del_cut = _ts_cutoff(query, "delivery", "delivered_at")
     s = {}
-    s["sessions_started"] = _one(store,
+    s["sessions_started"] = query(
         "SELECT count(*) FROM events WHERE kind='session.start' AND ts>?",
         (ev_cut,))
-    s["deliveries"] = _one(store,
+    s["deliveries"] = query(
         "SELECT count(*), count(DISTINCT agent_id) FROM delivery "
         "WHERE delivered_at>?", (del_cut,))
     # Legacy rows can be truncated. Guard JSON functions with CASE rather
@@ -338,21 +328,50 @@ def _assess_stats(store):
             FROM observations WHERE json_type(body,'$.traversal')='true'
         )
     """
-    s["traversals"] = _one(store,
+    s["traversals"] = query(
         traversals + "SELECT count(*) FROM traversals", (ev_cut,))
-    s["open_decisions"] = _one(store,
+    s["open_decisions"] = query(
         "SELECT count(*) FROM decision WHERE status='standing'")
-    s["tool_errors"] = _one(store,
+    s["tool_errors"] = query(
         "SELECT coalesce(sum(is_error),0), count(*) FROM tool_events "
         "WHERE ts>?", (tool_cut,))
-    s["top_asked"] = _one(store,
-        traversals + "SELECT question, count(*) FROM traversals "
-        "WHERE question <> '' GROUP BY question "
-        "ORDER BY count(*) DESC, question LIMIT 3", (ev_cut,))
+    if not counts_only:
+        s["top_asked"] = query(
+            traversals + "SELECT question, count(*) FROM traversals "
+            "WHERE question <> '' GROUP BY question "
+            "ORDER BY count(*) DESC, question LIMIT 3", (ev_cut,))
     present, params = live_agent_filter()
-    s["live_agents"] = _one(store,
+    s["live_agents"] = query(
         f"SELECT count(*) FROM awareness WHERE {present}", params)
     return s
+
+
+def cmd_stats(args):
+    """Fleet totals only; never emit question text or invoke the assessor."""
+    from prebrief.store import Store, missing_columns
+    store = Store(args.db, read_only=True)
+    try:
+        if missing_columns(store):
+            raise RuntimeError("incomplete store schema; run prebrief doctor")
+        day = _assess_stats(store, counts_only=True)
+    finally:
+        store.close()
+    deliveries, recipients = day["deliveries"][0]
+    errors, calls = day["tool_errors"][0]
+    print(json.dumps({
+        "last_24h": {
+            "sessions_started": day["sessions_started"][0][0],
+            "deliveries": deliveries,
+            "distinct_recipients": recipients,
+            "traversals": day["traversals"][0][0],
+            "tool_events": calls,
+            "tool_errors": errors,
+        },
+        "current": {
+            "standing_decisions": day["open_decisions"][0][0],
+            "live_agents": day["live_agents"][0][0],
+        },
+    }))
 
 
 def _assess_local(day, url="http://127.0.0.1:11434"):
@@ -471,6 +490,12 @@ def main(argv=None):
                    help="tenant this payload is composed for")
     p.set_defaults(fn=cmd_payload)
 
+    p = sub.add_parser("stats", help="offline read-only fleet counts as JSON",
+                       description="Last 24h and current counts across all projects. "
+                                   "No model, report, or event writes.")
+    p.add_argument("--db", default=None, help="existing store path override")
+    p.set_defaults(fn=cmd_stats)
+
     p = sub.add_parser("assess",
                        help="24h stats + verdict -> report + observation event")
     p.set_defaults(fn=cmd_assess)
@@ -496,7 +521,7 @@ def main(argv=None):
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
         if args.cmd == "payload" and args.preview:
             return 1
-        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "project", "rebuild") else 0
+        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats", "project", "rebuild") else 0
     return int(result or 0)
 
 

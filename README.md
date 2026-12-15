@@ -132,6 +132,14 @@ the ledger is not an acknowledgment that the model read or used it.
 when there are more. The assessment counts the full fleet at report time.
 A heartbeat refreshes presence; ending a session removes it immediately.
 
+**Offline counts.** Run `prebrief stats --db fleet.db` on an existing store
+(or omit `--db` to use the configured store). JSON separates `last_24h`
+(session starts, deliveries, distinct recipients, traversals, tool events
+and errors) from `current` (live agents and standing decisions). Counts
+span **all projects** and exclude question text. Unlike `assess`, this
+read-only command skips Ollama, report files and observation writes.
+Missing or incomplete stores return a nonzero exit instead of zero counts.
+
 **Active builds and standing decisions.** The full brief selects the newest
 five of each by ID. If more qualify, the heading shows the total in scope.
 For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
