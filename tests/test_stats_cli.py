@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from prebrief import Store, cli
+from prebrief import Store, cli, compose, make_decision, project_events
 from prebrief.client import register, tools, traverse
 
 
@@ -56,6 +56,22 @@ class StatsCLI(unittest.TestCase):
             "current": {"standing_decisions": 0, "live_agents": 1},
         })
         self.assertEqual(store.execute_strict("PRAGMA data_version"), before)
+
+    def test_only_content_counts_toward_deliveries_and_recipients(self):
+        store = Store(str(self.db))
+        self.addCleanup(store.close)
+        compose(store, "empty", "s")
+        day = self.stats()["last_24h"]
+        self.assertEqual((day["deliveries"], day["distinct_recipients"]), (0, 0))
+        self.assertEqual(cli._assess_stats(store)["deliveries"], [(0, 0)])
+
+        make_decision(store, "lead", "s", "format", "CSV")
+        make_decision(store, "lead", "s", "units", "metric")
+        project_events(store)
+        compose(store, "reader", "s")
+        day = self.stats()["last_24h"]
+        self.assertEqual((day["deliveries"], day["distinct_recipients"]), (2, 1))
+        self.assertEqual(cli._assess_stats(store)["deliveries"], [(2, 1)])
 
     def test_missing_and_partial_stores_fail_without_setup(self):
         missing = self.root / "missing" / "test.db"

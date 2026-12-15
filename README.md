@@ -142,7 +142,10 @@ A heartbeat refreshes presence; ending a session removes it immediately.
 (or omit `--db` to use the configured store). JSON separates `last_24h`
 (session starts, deliveries, distinct recipients, traversals, tool events
 and errors) from `current` (live agents and standing decisions). Counts
-span **all projects** and exclude question text. Both `stats` and `assess`
+span **all projects** and exclude question text. In both `stats` and `assess`,
+deliveries count ledger items, not payloads. The first-contact and watermark
+markers (`manual`, `wm`) count toward neither deliveries nor distinct
+recipients. Both commands
 count activity after the 24-hour cutoff through the report time, even
 when epoch seconds and legacy ISO timestamps coexist. ISO timestamps
 without an offset use the local time zone. Unlike `assess`, this

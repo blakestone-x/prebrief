@@ -327,7 +327,8 @@ def _assess_stats(store, *, counts_only=False):
         window)
     s["deliveries"] = query(
         "SELECT count(*), count(DISTINCT agent_id) FROM delivery "
-        f"WHERE {_in_window('delivered_at')}", window)
+        "WHERE item_ref NOT IN ('manual','wm') "
+        f"AND {_in_window('delivered_at')}", window)
     # Legacy rows can be truncated. Guard JSON functions with CASE rather
     # than relying on SQL predicate order. Only client.traverse's boolean
     # marker counts; a previous assessment can mention "traversal" in prose.
