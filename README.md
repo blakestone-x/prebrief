@@ -175,6 +175,10 @@ history. Keep it private. To test a restore, make a working copy of the snapshot
 and run `prebrief doctor --db working-copy.db` on that copy, not the original
 snapshot. Opening a store normally can migrate it.
 
+`project` and `rebuild` require an existing database with an event log.
+Neither creates a store at a mistyped path or initializes a missing log.
+Use `prebrief init` for a new store.
+
 `prebrief rebuild --db example.db` resets the projections and cursor in one
 transaction. If the reset fails, the previous projections and cursor stay
 together. Replay then commits one event at a time, **not** as part of the

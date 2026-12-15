@@ -21,17 +21,40 @@ class RebuildCli(unittest.TestCase):
         make_decision(store, "lead", "s", "format", "CSV")
         self.assertEqual(project_events(store)["events"], 2)
 
-    def run_cli(self, command, *args):
+    def run_cli(self, command, *args, db=None):
         return subprocess.run(
-            [sys.executable, "-m", "prebrief.cli", command, "--db", str(self.db), *args],
+            [sys.executable, "-m", "prebrief.cli", command, "--db", str(self.db if db is None else db), *args],
             cwd=Path(__file__).resolve().parents[1],
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PREBRIEF_DB": str(self.db), "PYTHONIOENCODING": "utf-8"},
             capture_output=True, encoding="utf-8", timeout=10,
         )
 
     def snapshot(self):
         return [self.sql(f"SELECT * FROM {table} ORDER BY rowid") for table in
                 ("plan_node", "decision", "sqlite_sequence", "projector_state", "events")]
+
+    def test_missing_log_does_not_reset_projections_or_create_a_replacement(self):
+        before = self.snapshot()
+        self.sql("ALTER TABLE events RENAME TO saved_events")
+        for command in ("rebuild", "project"):
+            result = self.run_cli(command)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn("no such table: events", result.stderr)
+            self.assertEqual(self.sql("SELECT name FROM sqlite_master WHERE name='events'"), [])
+        self.sql("ALTER TABLE saved_events RENAME TO events")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_empty_override_never_replays_default_and_typo_never_creates_store(self):
+        self.sql("UPDATE decision SET choice='local edit'")
+        before = self.snapshot()
+        typo = self.db.parent / "missing" / "store.db"
+        for command in ("rebuild", "project"):
+            for path in ("", str(typo)):
+                result = self.run_cli(command, db=path)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(typo.parent.exists())
+                self.assertEqual(self.snapshot(), before)
 
     def test_reset_failures_preserve_existing_rows_sequences_and_cursor(self):
         before = self.snapshot()

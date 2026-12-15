@@ -225,33 +225,39 @@ def default_db_path():
 class Store:
     """SQLite-backed substrate. All methods fail open."""
 
-    def __init__(self, path=None, *, read_only=False):
+    def __init__(self, path=None, *, read_only=False, require_event_log=False):
         self.path = path or default_db_path()
         self._conn = None
         try:
-            if read_only:
+            if read_only or require_event_log:
                 from pathlib import Path
-                # Do not run setup or migrations before diagnosing a store.
-                # mode=ro (not immutable) also sees committed WAL frames.
                 if path == "":
                     raise ValueError("empty database path")
                 source = Path(self.path).resolve(strict=True)
                 if not source.is_file():
                     raise ValueError("expected an existing database file")
+                # Replay must open the existing file without creating it.
+                # Check the log on this same connection *before* setup can
+                # replace a missing events table with an empty one.
+                mode = "ro" if read_only else "rw"
                 self._conn = sqlite3.connect(
-                    source.as_uri() + "?mode=ro", uri=True, timeout=10,
+                    source.as_uri() + "?mode=" + mode, uri=True, timeout=10,
                     isolation_level=None, check_same_thread=False)
-                # Pin one snapshot across checks and detect non-SQLite input
-                # now, rather than returning a cascade of failed checks.
-                self._conn.execute("BEGIN")
-                self._conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
-                return
-            d = os.path.dirname(os.path.abspath(self.path))
-            if d:
-                os.makedirs(d, exist_ok=True)
-            self._conn = sqlite3.connect(
-                self.path, timeout=10, isolation_level=None,
-                check_same_thread=False)
+                if read_only:
+                    # Pin a snapshot including committed WAL frames.
+                    self._conn.execute("BEGIN")
+                    self._conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+                    return
+                # Stable across legacy schemas; the projector validates the
+                # replay payload itself before resetting any projections.
+                self._conn.execute("SELECT id, hash, ts, kind, actor, session FROM events LIMIT 0")
+            else:
+                d = os.path.dirname(os.path.abspath(self.path))
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                self._conn = sqlite3.connect(
+                    self.path, timeout=10, isolation_level=None,
+                    check_same_thread=False)
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)

@@ -257,7 +257,8 @@ def _fmt_counts(counts):
 def cmd_project(args):
     """Fold every event past the cursor into the projection tables."""
     from prebrief import projector
-    store = _store(args.db)
+    from prebrief.store import Store
+    store = Store(args.db, require_event_log=True)
     try:
         counts = projector.project_events(store, upto=args.upto)
     finally:
@@ -274,7 +275,8 @@ def cmd_rebuild(args):
     client.decide path) have no event behind them and do NOT survive.
     """
     from prebrief import projector
-    store = _store(args.db)
+    from prebrief.store import Store
+    store = Store(args.db, require_event_log=True)
     try:
         counts = projector.rebuild(store)
     finally:
