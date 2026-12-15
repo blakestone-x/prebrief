@@ -46,7 +46,12 @@ cd prebrief
 python -m venv .venv
 ```
 
-Activate the environment:
+For an offline look at the CLI from the repository root, run
+`python -m prebrief --help`. No install or database is needed. You can
+substitute `python -m prebrief` for `prebrief` in the commands below,
+including when the installed script isn't on your PATH.
+
+To continue with the installed demo, activate the environment:
 
 | Shell | Command |
 |---|---|
