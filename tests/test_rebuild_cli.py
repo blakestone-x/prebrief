@@ -1,4 +1,5 @@
 """A failed rebuild reset must not separate the cursor from its projections."""
+import json
 import os
 import subprocess
 import sys
@@ -32,6 +33,25 @@ class RebuildCli(unittest.TestCase):
     def snapshot(self):
         return [self.sql(f"SELECT * FROM {table} ORDER BY rowid") for table in
                 ("plan_node", "decision", "sqlite_sequence", "projector_state", "events")]
+
+    def test_invalid_cursor_neither_replays_events_nor_reports_empty_success(self):
+        self.sql("UPDATE decision SET choice='local edit'")
+        for cursor in (-1, 1.5, 99):
+            with self.subTest(cursor=cursor):
+                self.sql("UPDATE projector_state SET last_event_id=?", (cursor,))
+                before = self.snapshot()
+                report = self.run_cli("doctor", "--json")
+                self.assertEqual(report.returncode, 1, report)
+                checks = {c["check"]: c for c in json.loads(report.stdout)["checks"]}
+                self.assertEqual(checks["projector.cursor"]["status"], "error")
+                result = self.run_cli("project")
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("projector cursor", result.stderr)
+                self.assertIn("last_event_id=None", result.stdout)
+                self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.run_cli("rebuild").returncode, 0)
+        self.assertEqual(self.sql("SELECT last_event_id FROM projector_state"), [(2,)])
+        self.assertEqual(self.sql("SELECT choice FROM decision"), [("CSV",)])
 
     def test_missing_log_does_not_reset_projections_or_create_a_replacement(self):
         before = self.snapshot()

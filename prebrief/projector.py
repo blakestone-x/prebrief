@@ -193,6 +193,18 @@ def _claims_table(ctx):
     return ctx.claims
 
 
+class _InvalidCursor(ValueError):
+    """No trustworthy position to report or resume from."""
+
+
+def _cursor_value(rows):
+    """Only a missing state row implies a fresh projection."""
+    value = rows[0][0] if rows else 0
+    if not isinstance(value, int) or value < 0:
+        raise _InvalidCursor("invalid projector cursor: expected a nonnegative integer")
+    return value
+
+
 def last_event_id(store):
     """The id of the last event folded into projections. 0 when never run."""
     try:
@@ -489,7 +501,9 @@ def project_events(store, upto=None):
         # failed scan is not an empty queue. Use the strict path for both.
         ctx.write(_STATE_DDL)
         state = ctx.write("SELECT last_event_id FROM projector_state WHERE id=1")
-        cursor = int(state[0][0]) if state else 0
+        cursor = _cursor_value(state)
+        if cursor and cursor > ctx.write("SELECT COALESCE(MAX(id),0) FROM events")[0][0]:
+            raise _InvalidCursor("projector cursor ahead of log; run prebrief doctor")
         stalled = False
         upto = _int_or(upto, None)
         has_project = any(r[1] == "project" for r in ctx.write("PRAGMA table_info(events)"))
@@ -561,7 +575,7 @@ def project_events(store, upto=None):
         return ctx.counts
     except Exception as e:
         print(f"prebrief projector err: {e}", file=sys.stderr)
-        ctx.counts["last_event_id"] = last_event_id(store)
+        ctx.counts["last_event_id"] = None if isinstance(e, _InvalidCursor) else last_event_id(store)
         ctx.counts["errors"] += 1
         ctx.counts["error"] = str(e)
         return ctx.counts

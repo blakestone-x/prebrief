@@ -194,7 +194,10 @@ together. Replay then commits one event at a time, **not** as part of the
 reset. A reset failure or reported replay halt exits nonzero. After fixing
 a replay halt, use `prebrief project --db example.db` to resume from the
 last committed event. `project` also exits nonzero if it cannot read the
-cursor or scan the log, or if a write halts the fold. A successful run with
+cursor or scan the log, or if a write halts the fold. Both `doctor` and
+`project` reject negative or non-integer cursors and cursors ahead of the
+log. Check the log and back up the store before rebuilding: a rebuild
+discards direct edits to projections. A successful run with
 `events=0` means no events were pending within the requested range.
 
 ## Preview the next payload

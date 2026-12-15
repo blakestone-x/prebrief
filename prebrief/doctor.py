@@ -65,7 +65,8 @@ def run(store):
         cur = 0
         if has_state:
             cur = store.execute_strict("SELECT last_event_id FROM projector_state WHERE id=1")
-            cur = int(cur[0][0]) if cur else 0
+            from .projector import _cursor_value
+            cur = _cursor_value(cur)
         lag = head - cur
         st = ERROR if lag < 0 else (WARN if lag > 500 else OK)
         out.append(_check(
