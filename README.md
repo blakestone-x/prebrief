@@ -128,7 +128,8 @@ continues. Composition records emission before the harness consumes the text;
 the ledger is not an acknowledgment that the model read or used it.
 
 **Live agents** are marked active and have checked in within the last
-15 minutes. The brief shows the eight most recent in scope and the total
+15 minutes. Epoch and legacy ISO check-ins are ranked together; invalid
+and future timestamps do not count. The brief shows the eight most recent in scope and the total
 when there are more. The assessment counts the full fleet at report time.
 A heartbeat refreshes presence; ending a session removes it immediately.
 

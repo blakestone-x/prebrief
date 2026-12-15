@@ -197,6 +197,13 @@ def norm_project(project):
     return p[:64] if p else DEFAULT_PROJECT
 
 
+def iso_julian_day(col):
+    """SQL for a legacy timestamp: explicit offset or naive local time."""
+    return f"""CASE WHEN {col} LIKE '%Z' OR {col} GLOB '*[+-]??:??'
+                   THEN julianday({col})
+                   ELSE julianday({col}, 'utc') END"""
+
+
 def scope_clause(project, prefix="", shared=True):
     """(where_fragment, params) restricting a table to one project.
 

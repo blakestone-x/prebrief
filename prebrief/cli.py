@@ -295,9 +295,8 @@ def _in_window(col):
     numeric timestamps, even on a REAL column. Interpret naive ISO as local,
     as before; let SQLite honor explicit UTC and numeric offsets directly.
     """
-    iso = f"""CASE WHEN {col} LIKE '%Z' OR {col} GLOB '*[+-]??:??'
-                   THEN julianday({col})
-                   ELSE julianday({col}, 'utc') END"""
+    from prebrief.store import iso_julian_day
+    iso = iso_julian_day(col)
     return f"""(
         ({col} > ?1 AND {col} <= ?2 AND typeof({col}) IN ('integer','real'))
         OR ({col} >= '' AND typeof({col}) = 'text' AND
@@ -355,7 +354,7 @@ def _assess_stats(store, *, counts_only=False):
             traversals + "SELECT question, count(*) FROM traversals "
             "WHERE question <> '' GROUP BY question "
             "ORDER BY count(*) DESC, question LIMIT 3", window)
-    present, params = live_agent_filter()
+    present, params = live_agent_filter(now=now)
     s["live_agents"] = query(
         f"SELECT count(*) FROM awareness WHERE {present}", params)
     return s

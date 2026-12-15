@@ -16,7 +16,7 @@ operator-level callers (`prebrief brief`).
 import json
 import time
 
-from .store import norm_project, scope_clause
+from .store import iso_julian_day, norm_project, scope_clause
 
 BUDGET_CHARS = 5200   # ~1,300 tokens hard ceiling for the full brief
 
@@ -73,11 +73,26 @@ def origin_tag(row_project, row_origin, project):
         return "[from project:?] "
 
 
-def live_agent_filter(project=None):
+# SQLite sorts text above every number (including a numeric cutoff).
+# Compare and rank in epoch seconds. Round only the Julian conversion
+# to SQLite's millisecond date precision, preserving native epoch values.
+_HEARTBEAT = f"""CASE
+    WHEN typeof(updated_at) IN ('integer','real') THEN updated_at
+    WHEN updated_at LIKE '____-__-__%' THEN
+        round(({iso_julian_day("updated_at")} - 2440587.5) * 86400, 3)
+    WHEN json_valid(updated_at) THEN
+        CASE WHEN json_type(updated_at) IN ('integer','real')
+             THEN CAST(updated_at AS REAL) END
+    END"""
+
+
+def live_agent_filter(project=None, *, now=None):
     """Shared definition of current presence for brief and daily assessment."""
     own, params = scope_clause(project, shared=False)
-    cutoff = time.time() - 15 * 60
-    return f"status='active' AND updated_at > ? AND {own}", (cutoff,) + params
+    if now is None:
+        now = time.time()
+    return (f"status='active' AND {_HEARTBEAT} > ? AND {_HEARTBEAT} <= ? AND {own}",
+            (now - 15 * 60, now) + params)
 
 
 def _overflow(rows):
@@ -115,7 +130,7 @@ def full_brief(store, project=None):
         live = store.sql(
             "SELECT agent_id, role, status, substr(COALESCE(task_head,''),1,60), "
             f"COUNT(*) OVER () FROM awareness WHERE {present} "
-            "ORDER BY updated_at DESC, agent_id LIMIT 8", params)
+            f"ORDER BY {_HEARTBEAT} DESC, agent_id LIMIT 8", params)
         count = _overflow(live) or str(len(live))
         out.append(f"\n-- LIVE AGENTS ({count}) --")
         for r in live:

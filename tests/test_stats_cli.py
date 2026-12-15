@@ -106,3 +106,24 @@ class StatsCLI(unittest.TestCase):
         # 2027-01-15 08:00 UTC. Both offset stamps are inside the window.
         with patch.object(time, "time", return_value=1800000000):
             self.assertEqual(self.stats()["last_24h"]["tool_events"], 3)
+
+    def test_live_agents_filter_and_rank_mixed_heartbeats(self):
+        from prebrief.brief import full_brief
+
+        store = Store(str(self.db))
+        self.addCleanup(store.close)
+        now = 1800000000  # 2027-01-15 08:00 UTC
+        rows = [
+            ("latest", now), ("older", "2027-01-15T13:59:00+06:00"),
+            ("cutoff", "2027-01-15T07:45:00Z"), ("expired", now - 901),
+            ("future", now + 1), ("bad", "invalid"), ("missing", None),
+        ]
+        for agent, stamp in rows:
+            store.execute_strict(
+                "INSERT INTO awareness(agent_id,updated_at) VALUES(?,?)", (agent, stamp))
+        with patch.object(time, "time", return_value=now):
+            self.assertEqual(self.stats()["current"]["live_agents"], 2)
+            self.assertEqual(cli._assess_stats(store)["live_agents"], [(2,)])
+            brief, _ = full_brief(store)
+            self.assertIn("LIVE AGENTS (2)", brief)
+            self.assertLess(brief.index("latest ["), brief.index("older ["))
