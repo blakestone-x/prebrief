@@ -219,6 +219,8 @@ SQLite may still create WAL sidecars. `--preview` (or `compose(..., preview=True
 in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
 can differ. Without `--preview`, printing a payload records delivery.
+In either mode, omit `--db` to use the configured store. An explicit
+`--db ""` exits 1 without reading or recording delivery in that store.
 
 ## Connect Claude Code
 

@@ -224,6 +224,10 @@ def cmd_brief(args):
 def cmd_payload(args):
     from prebrief import inject
     from prebrief.store import Store, missing_columns
+    # An unset shell variable must not consume delivery in the default store.
+    if args.db == "":
+        print("prebrief payload: empty database path", file=sys.stderr)
+        return 1
     # Inspect one snapshot, never bootstrap or migrate a preview target.
     store = Store(args.db, read_only=True) if args.preview else _store(args.db)
     try:

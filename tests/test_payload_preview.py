@@ -38,6 +38,36 @@ class PayloadPreview(unittest.TestCase):
             self.assertEqual(legacy.read_bytes(), before)
             self.assertFalse(fallback.exists())
 
+    def test_empty_db_override_never_consumes_configured_store_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "configured.db"
+            store = Store(str(db))
+            try:
+                make_decision(store, "author", "s", "format", "UTF-8 CSV", project="example")
+                project_events(store)
+
+                def payload(*flags):
+                    return subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reviewer", "session",
+                         "--project", "example", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PREBRIEF_DB": str(db), "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+
+                rejected = payload("--db", "")
+                self.assertEqual(rejected.returncode, 1, rejected)
+                self.assertIn("empty database path", rejected.stderr)
+                self.assertEqual(rejected.stdout, "")
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+                # Omitting --db intentionally selects the configured store.
+                first = payload()
+                self.assertEqual(first.returncode, 0, first.stderr)
+                self.assertIn("UTF-8 CSV", first.stdout)
+                self.assertTrue(store.execute_strict("SELECT * FROM delivery"))
+            finally:
+                store.close()
+
     def test_cli_preview_preserves_first_contact_and_delta(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "example.db"
