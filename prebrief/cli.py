@@ -415,7 +415,16 @@ def _assess_local(day, url="http://127.0.0.1:11434"):
             out.setdefault("fixed_or_fine", [])
             out.setdefault("improve", "no change proposed")
             out.setdefault("confidence", 0.0)
-            return out, "qwen3:14b"
+            # JSON mode alone doesn't enforce the verdict shape. In
+            # particular, null breaks report generation and a string in
+            # place of a list would be printed one character at a time.
+            findings = out["fixed_or_fine"]
+            score = out["confidence"]
+            if (isinstance(findings, list)
+                    and all(isinstance(s, str) and s.strip()
+                            for s in [*out["caught"], *findings, out["improve"]])
+                    and type(score) in (int, float) and 0 <= score <= 1):
+                return out, "qwen3:14b"
     except Exception:
         pass
     return {"caught": ["local assessment lane unavailable"],

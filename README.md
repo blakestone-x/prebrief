@@ -314,7 +314,9 @@ author's historical private-fleet observations.
 - Capture and composition favor continuing the agent session after a failure.
   An empty payload or successful hook exit does not prove successful capture.
 - Oversized deltas can attempt local Ollama curation; `prebrief assess` also
-  contacts local Ollama. The optional benchmark LLM probe can use a remote
+  contacts local Ollama. If the verdict is unavailable or has invalid field
+  types or an out-of-range confidence score, the report falls back to
+  deterministic stats for manual review. The optional benchmark LLM probe can use a remote
   provider. See [data handling and network behavior](SECURITY.md).
 - No published controlled study in this repository establishes a causal
   improvement in live agent outcomes.
