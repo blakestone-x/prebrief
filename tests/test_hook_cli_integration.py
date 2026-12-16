@@ -360,6 +360,29 @@ class HookCliIntegration(unittest.TestCase):
                 checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
                 self.assertIn("log head 2", checks["projector.cursor"]["detail"])
 
+    def test_doctor_counts_pending_events_not_deduplicated_id_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "sparse.db"
+            with closing(Store(str(db))) as store:
+                def append(i):
+                    return store.event("observation", "lead", "session", {"i": i})
+
+                first = append(0)
+                self.assertEqual(project_events(store)["last_event_id"], first)
+                for _ in range(550):
+                    self.assertEqual(append(0), first)
+                for pending in range(1, 502):
+                    head = append(pending)
+                    if pending not in (1, 500, 501):
+                        continue
+                    result = self._run_doctor(db, Path(temp) / "unused.db")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+                    cursor = checks["projector.cursor"]
+                    self.assertEqual(cursor["status"], "warn" if pending > 500 else "ok")
+                    self.assertIn(f"log head {head} (lag {pending})", cursor["detail"])
+                    self.assertEqual(bool(cursor["fix"]), pending > 500)
+
     def test_doctor_checks_live_schema_even_if_migrations_match(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prebrief-schema-") as temp:
             db = Path(temp) / "missing-title.db"

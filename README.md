@@ -209,6 +209,9 @@ log. Check the log and back up the store before rebuilding: a rebuild
 discards direct edits to projections. A successful run with
 `events=0` means no events were pending within the requested range.
 
+`prebrief doctor` warns when more than 500 events await projection. It
+counts pending rows, not gaps in event IDs left by duplicate submissions.
+
 ## Preview the next payload
 
 To see what a recipient would receive without consuming its first brief or

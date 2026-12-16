@@ -67,7 +67,13 @@ def run(store):
             cur = store.execute_strict("SELECT last_event_id FROM projector_state WHERE id=1")
             from .projector import _cursor_value
             cur = _cursor_value(cur)
+        # INSERT OR IGNORE consumes AUTOINCREMENT ids even on a dedupe hit.
+        # Preserve negative lag for a cursor ahead of the log, but count
+        # actual pending rows (the same indexed range the projector reads).
         lag = head - cur
+        if lag > 0:
+            lag = store.execute_strict(
+                "SELECT COUNT(*) FROM events WHERE id > ?", (cur,))[0][0]
         st = ERROR if lag < 0 else (WARN if lag > 500 else OK)
         out.append(_check(
             "projector.cursor", st,
