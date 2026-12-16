@@ -117,3 +117,78 @@ class OfflineReport(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "stats failed"):
                 cli.cmd_assess(Namespace(offline=True))
             factory.return_value.close.assert_called_once_with()
+
+
+class AssessmentFailures(unittest.TestCase):
+    def setUp(self):
+        import os
+        from unittest.mock import patch
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "day.db"
+        env = patch.dict(os.environ, HOME=tmp.name, USERPROFILE=tmp.name,
+                         PREBRIEF_DB=str(self.db))
+        env.start()
+        self.addCleanup(env.stop)
+        self.reports = Path(tmp.name) / ".prebrief" / "reports"
+        self.reports.mkdir(parents=True)
+
+    def run_failed(self, *flags):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        from prebrief import cli
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(cli, "_assess_local") as model, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = cli.main(["assess", *flags])
+        model.assert_not_called()
+        self.assertEqual(result, 1)
+        self.assertIn("prebrief assess:", err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def test_unreadable_stats_preserve_prior_report(self):
+        import time
+
+        report = self.reports / time.strftime("mt-assess-%Y-%m-%d.md")
+        report.write_bytes(b"yesterday's successful run")
+        self.db.write_bytes(b"not a SQLite file")
+        for flags in (["--offline"], []):
+            with self.subTest(flags=flags):
+                out, _ = self.run_failed(*flags)
+                self.assertNotIn("report ->", out)
+                self.assertEqual(report.read_bytes(), b"yesterday's successful run")
+
+    def test_observation_failure_identifies_saved_report(self):
+        store = Store(str(self.db))
+        try:
+            store.execute_strict("""
+                CREATE TRIGGER refuse BEFORE INSERT ON events
+                BEGIN SELECT RAISE(ABORT, 'fixture'); END
+            """)
+        finally:
+            store.close()
+        out, err = self.run_failed("--offline")
+        report, = self.reports.glob("mt-assess-*.md")
+        self.assertIn(str(report), out)
+        self.assertIn("observation", err)
+
+    def test_report_encoding_failure_does_not_truncate_previous_report(self):
+        import time
+        from unittest.mock import patch
+        from prebrief import cli
+
+        report = self.reports / time.strftime("mt-assess-%Y-%m-%d.md")
+        report.write_bytes(b"previous")
+        verdict = {"caught": [], "fixed_or_fine": [], "improve": "\ud800",
+                   "confidence": 1.0}
+        with patch.object(cli, "_assess_local", return_value=(verdict, "mock")):
+            import contextlib
+            import io
+            with contextlib.redirect_stderr(io.StringIO()):
+                result = cli.main(["assess"])
+        self.assertEqual(report.read_bytes(), b"previous")
+        self.assertEqual(list(self.reports.iterdir()), [report])
+        self.assertEqual(result, 1)

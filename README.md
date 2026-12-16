@@ -156,7 +156,11 @@ Missing or incomplete stores return a nonzero exit instead of zero counts.
 skip Ollama and review the stats yourself. Unlike `stats`, this still
 writes the daily report (including top questions across projects) to
 `~/.prebrief/reports/mt-assess-YYYY-MM-DD.md`, replacing any report for
-that date, and records an observation labeled `offline`.
+that date, and records an observation labeled `offline`. In both modes,
+`assess` exits nonzero on a stats, report, or observation failure. If
+reading stats or writing the report fails, the previous report stays
+intact. If only the observation fails, the new report is still available
+at the printed path.
 
 **Active builds and standing decisions.** The full brief selects the newest
 five of each by ID. If more qualify, the heading shows the total in scope.

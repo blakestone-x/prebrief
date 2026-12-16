@@ -16,7 +16,7 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Init, enroll, doctor, backup, brief, stats, project, rebuild and payload --preview
+Init, enroll, doctor, backup, brief, stats, assess, project, rebuild and payload --preview
 return nonzero on command errors.
 """
 import argparse
@@ -318,10 +318,10 @@ def _in_window(col):
 
 
 def _assess_stats(store, *, counts_only=False):
-    """Last-24h activity. Offline counts must not hide a failed read."""
+    """Last-24h activity. Never publish an empty report on a failed read."""
     from prebrief.brief import live_agent_filter
 
-    query = store.execute_strict if counts_only else store.sql
+    query = store.execute_strict
     now = time.time()
     window = (now - 86400, now)
     recent = _in_window("ts")
@@ -470,18 +470,21 @@ def _write_assessment(store, offline):
     reports = os.path.join(os.path.expanduser("~"), ".prebrief", "reports")
     os.makedirs(reports, exist_ok=True)
     rp = os.path.join(reports, f"mt-assess-{date}.md")
-    with open(rp, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-    try:
-        store.event("observation", "mt-assess", "daily",
-                    {"mt_assess": True, "date": date,
-                     "improve": str(verdict["improve"]),
-                     "caught": [str(c) for c in verdict["caught"][:2]],
-                     "assessor": model})
-    except Exception as e:
-        print(f"prebrief assess: observation event failed: {e}",
-              file=sys.stderr)
+    # Stage beside the destination so a failed write leaves today's prior
+    # report intact. Close the file before replacing it on Windows.
+    with tempfile.TemporaryDirectory(dir=reports) as tmp:
+        staged = os.path.join(tmp, "report.md")
+        with open(staged, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        os.replace(staged, rp)
     print(f"report -> {rp}")
+    event_id = store.event("observation", "mt-assess", "daily",
+                           {"mt_assess": True, "date": date,
+                            "improve": str(verdict["improve"]),
+                            "caught": [str(c) for c in verdict["caught"][:2]],
+                            "assessor": model})
+    if not event_id:
+        raise RuntimeError("report saved but observation event failed")
     print(f"improve: {verdict['improve']}")
 
 
@@ -565,7 +568,7 @@ def main(argv=None):
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
         if args.cmd == "payload" and args.preview:
             return 1
-        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats", "project", "rebuild") else 0
+        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats", "assess", "project", "rebuild") else 0
     return int(result or 0)
 
 
