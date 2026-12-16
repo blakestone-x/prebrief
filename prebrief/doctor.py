@@ -80,21 +80,28 @@ def run(store):
 
     # 3. ledger honesty — a delivered ref must name a row that still exists
     try:
-        refs = store.execute_strict("SELECT item_ref FROM delivery WHERE item_ref LIKE 'decision:%' "
-                                    "OR item_ref LIKE 'build:%'") or []
-        dangling = 0
-        for (ref,) in [(r[0],) for r in refs]:
-            kind, _, ident = str(ref).partition(":")
-            if not ident.isdigit():
-                continue
-            tbl = "plan_node" if kind == "build" else "decision"
-            hit = store.execute_strict(f"SELECT 1 FROM {tbl} WHERE id=?", (int(ident),))
-            if not hit:
-                dangling += 1
+        # Match the exact keys emitted by inject, not just a numeric prefix:
+        # SQLite casts '2-extra' to 2 and clamps out-of-range integers. Keep
+        # the indexed row lookups in SQLite instead of querying per delivery.
+        total, unresolved = store.execute_strict("""
+            WITH refs AS (
+                SELECT item_ref, CAST(substr(item_ref, instr(item_ref, ':') + 1)
+                                      AS INTEGER) AS target
+                FROM delivery
+                WHERE item_ref LIKE 'decision:%' OR item_ref LIKE 'build:%'
+            )
+            SELECT COUNT(*), COUNT(*) - COUNT(CASE
+                WHEN item_ref = 'build:' || target
+                    THEN (SELECT id FROM plan_node WHERE id = refs.target)
+                WHEN item_ref = 'decision:' || target
+                    THEN (SELECT id FROM decision WHERE id = refs.target)
+            END)
+            FROM refs
+        """)[0]
         out.append(_check(
-            "ledger.referents", OK if dangling == 0 else WARN,
-            f"{len(refs)} item refs, {dangling} pointing at rows that no longer exist",
-            "rebuild projections or prune the ledger" if dangling else ""))
+            "ledger.referents", WARN if unresolved else OK,
+            f"{total} item refs, {unresolved} unresolved (malformed or missing row)",
+            "check build and decision references against the projections" if unresolved else ""))
     except Exception as e:
         out.append(_check("ledger.referents", ERROR, f"uncheckable: {e}"))
 

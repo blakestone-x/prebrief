@@ -277,6 +277,43 @@ class HookCliIntegration(unittest.TestCase):
                 checks = {check["check"]: check for check in report["checks"]}
                 self.assertEqual(checks[check_name]["status"], "error")
 
+    def test_doctor_flags_malformed_refs_without_echoing_them(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "ledger.db"
+            Store(str(db)).close()
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT INTO decision(id) VALUES (1)")
+                conn.execute("INSERT INTO plan_node(id, kind) VALUES (2, 'goal')")
+                conn.executemany(
+                    "INSERT INTO delivery(agent_id, item_ref, used_at) VALUES (?, ?, 1)",
+                    [("a", "decision:1"), ("b", "decision:1"), ("a", "build:2"),
+                     ("a", "manual"), ("a", "wm"), ("a", "attention:abc"),
+                     ("a", "build:2-private"), ("a", "decision:")])
+            result = self._run_doctor(db, Path(temp) / "unused.db")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private", result.stdout)
+            checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+            self.assertEqual(checks["ledger.referents"]["status"], "warn")
+            self.assertIn("5 item refs, 2 unresolved", checks["ledger.referents"]["detail"])
+
+    def test_doctor_checks_ledger_against_the_right_table_in_one_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "ledger.db"
+            Store(str(db)).close()
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT INTO decision(id) VALUES (1)")
+                conn.executemany(
+                    "INSERT INTO delivery(agent_id, item_ref) VALUES (?, ?)",
+                    [(str(i), "decision:1") for i in range(100)] +
+                    [("a", "build:1"), ("b", "decision:9223372036854775808")])
+            with closing(Store(str(db), read_only=True)) as store:
+                queries = []
+                store._conn.set_trace_callback(queries.append)
+                checks = {c["check"]: c for c in doctor.run(store)}
+            self.assertEqual(checks["ledger.referents"]["status"], "warn")
+            self.assertIn("102 item refs, 2 unresolved", checks["ledger.referents"]["detail"])
+            self.assertLess(len(queries), 100)  # no per-delivery SQL round trips
+
     def test_doctor_never_creates_a_missing_store(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
