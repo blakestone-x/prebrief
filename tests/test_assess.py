@@ -88,9 +88,11 @@ class OfflineReport(unittest.TestCase):
             try:
                 traverse(store, "a", "Where is the demo?", [])
                 with patch.dict(os.environ, HOME=tmp, USERPROFILE=tmp, PREBRIEF_DB=str(db)), \
+                        patch.object(Store, "close", autospec=True, side_effect=Store.close) as close, \
                         patch.object(cli, "_assess_local") as model, \
                         contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cli.main(["assess", "--offline"]), 0)
+                close.assert_called_once()
                 model.assert_not_called()
                 report, = (Path(tmp) / ".prebrief" / "reports").glob("mt-assess-*.md")
                 text = report.read_text(encoding="utf-8")
@@ -104,3 +106,14 @@ class OfflineReport(unittest.TestCase):
                 self.assertEqual(observation["caught"], [])
             finally:
                 store.close()
+
+    def test_assessment_closes_store_when_stats_fail(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        from prebrief import cli
+
+        with patch.object(cli, "_store") as factory, \
+                patch.object(cli, "_assess_stats", side_effect=RuntimeError("stats failed")):
+            with self.assertRaisesRegex(RuntimeError, "stats failed"):
+                cli.cmd_assess(Namespace(offline=True))
+            factory.return_value.close.assert_called_once_with()

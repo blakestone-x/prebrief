@@ -441,15 +441,22 @@ def cmd_assess(args):
     and records an observation event so findings surface in the moving target.
     """
     store = _store()
+    try:
+        _write_assessment(store, args.offline)
+    finally:
+        store.close()
+
+
+def _write_assessment(store, offline):
     day = _assess_stats(store)
-    if args.offline:
+    if offline:
         model = "offline"
         verdict = {"caught": [], "improve": "review the daily stats manually"}
     else:
         verdict, model = _assess_local(day)
     date = time.strftime("%Y-%m-%d")
     lines = [f"# Moving-target assessment — {date} (assessor: {model})", ""]
-    if args.offline:
+    if offline:
         lines.append("Manual review requested; no model verdict.")
     else:
         lines.append(f"- caught: {'; '.join(str(c) for c in verdict['caught'])}")
