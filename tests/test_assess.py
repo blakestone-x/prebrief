@@ -71,3 +71,36 @@ class AssessmentVerdict(unittest.TestCase):
         self.assertEqual(out["fixed_or_fine"], [])
         self.assertEqual(out["improve"], "no change proposed")
         self.assertEqual(out["confidence"], 0.0)
+
+
+class OfflineReport(unittest.TestCase):
+    def test_explicit_offline_writes_report_and_observation_without_a_model(self):
+        import contextlib
+        import io
+        import json
+        import os
+        from unittest.mock import patch
+        from prebrief import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "day.db"
+            store = Store(str(db))
+            try:
+                traverse(store, "a", "Where is the demo?", [])
+                with patch.dict(os.environ, HOME=tmp, USERPROFILE=tmp, PREBRIEF_DB=str(db)), \
+                        patch.object(cli, "_assess_local") as model, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(["assess", "--offline"]), 0)
+                model.assert_not_called()
+                report, = (Path(tmp) / ".prebrief" / "reports").glob("mt-assess-*.md")
+                text = report.read_text(encoding="utf-8")
+                self.assertIn("no model verdict", text)
+                self.assertIn("Where is the demo?", text)
+                self.assertNotIn("unavailable", text)
+                row, = store.execute_strict(
+                    "SELECT payload FROM events WHERE actor='mt-assess' AND kind='observation'")
+                observation = json.loads(row[0])
+                self.assertEqual(observation["assessor"], "offline")
+                self.assertEqual(observation["caught"], [])
+            finally:
+                store.close()

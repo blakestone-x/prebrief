@@ -152,6 +152,12 @@ without an offset use the local time zone. Unlike `assess`, this
 read-only command skips Ollama, report files and observation writes.
 Missing or incomplete stores return a nonzero exit instead of zero counts.
 
+**Daily report without a model.** Run `prebrief assess --offline` to
+skip Ollama and review the stats yourself. Unlike `stats`, this still
+writes the daily report (including top questions across projects) to
+`~/.prebrief/reports/mt-assess-YYYY-MM-DD.md`, replacing any report for
+that date, and records an observation labeled `offline`.
+
 **Active builds and standing decisions.** The full brief selects the newest
 five of each by ID. If more qualify, the heading shows the total in scope.
 For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
@@ -314,7 +320,7 @@ author's historical private-fleet observations.
 - Capture and composition favor continuing the agent session after a failure.
   An empty payload or successful hook exit does not prove successful capture.
 - Oversized deltas can attempt local Ollama curation; `prebrief assess` also
-  contacts local Ollama. If the verdict is unavailable or has invalid field
+  contacts local Ollama by default. If the verdict is unavailable or has invalid field
   types or an out-of-range confidence score, the report falls back to
   deterministic stats for manual review. The optional benchmark LLM probe can use a remote
   provider. See [data handling and network behavior](SECURITY.md).

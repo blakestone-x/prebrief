@@ -442,14 +442,21 @@ def cmd_assess(args):
     """
     store = _store()
     day = _assess_stats(store)
-    verdict, model = _assess_local(day)
+    if args.offline:
+        model = "offline"
+        verdict = {"caught": [], "improve": "review the daily stats manually"}
+    else:
+        verdict, model = _assess_local(day)
     date = time.strftime("%Y-%m-%d")
     lines = [f"# Moving-target assessment — {date} (assessor: {model})", ""]
-    lines.append(f"- caught: {'; '.join(str(c) for c in verdict['caught'])}")
-    lines.append("- working: "
-                 + "; ".join(str(x) for x in verdict["fixed_or_fine"]))
-    lines.append(f"- improve next: {verdict['improve']} "
-                 f"(conf {verdict['confidence']})")
+    if args.offline:
+        lines.append("Manual review requested; no model verdict.")
+    else:
+        lines.append(f"- caught: {'; '.join(str(c) for c in verdict['caught'])}")
+        lines.append("- working: "
+                     + "; ".join(str(x) for x in verdict["fixed_or_fine"]))
+        lines.append(f"- improve next: {verdict['improve']} "
+                     f"(conf {verdict['confidence']})")
     lines.append("\n## raw stats (24h)")
     for k, v in day.items():
         lines.append(f"- {k}: {v}")
@@ -526,6 +533,8 @@ def main(argv=None):
 
     p = sub.add_parser("assess",
                        help="24h stats + verdict -> report + observation event")
+    p.add_argument("--offline", action="store_true",
+                   help="write the report and observation without calling Ollama")
     p.set_defaults(fn=cmd_assess)
 
     p = sub.add_parser("project",

@@ -30,7 +30,8 @@ what callers record and keep databases out of source control.
 Core capture, projection, and ordinary composition operate locally.
 An oversized delta may invoke the optional curator at local Ollama
 (`127.0.0.1:11434`); `prebrief assess` also calls local Ollama and stores a
-report. These calls can add latency. No local model is required for the
+report. Use `assess --offline` to skip that call while still writing the
+report and observation. These calls can add latency. No local model is required for the
 quickstart example or the default benchmark workload.
 
 The benchmark's LLM probe is opt-in. `--llm anthropic` sends its synthetic
