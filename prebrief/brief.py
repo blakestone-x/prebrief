@@ -144,6 +144,8 @@ def full_brief(store, project=None):
             "SELECT n.id, n.title, "
             "SUM(CASE WHEN c.status='open' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN c.status='done' THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN c.status='claimed' THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN c.status='blocked' THEN 1 ELSE 0 END), "
             "COALESCE(n.project,'default'), COALESCE(n.origin,''), COUNT(*) OVER () "
             "FROM plan_node n LEFT JOIN plan_node c ON c.root_id = n.id "
             "WHERE n.kind='goal' AND n.status NOT IN ('done','abandoned') "
@@ -151,11 +153,11 @@ def full_brief(store, project=None):
             "GROUP BY n.id, n.title ORDER BY n.id DESC LIMIT 5", nsp)
         count = _overflow(builds)
         out.append(f"\n-- ACTIVE BUILDS ({count}) --" if count else "\n-- ACTIVE BUILDS --")
-        for r in builds:
-            tag = origin_tag(r[4], r[5], proj)
+        for ident, title, opened, done, claimed, blocked, row_project, origin, _ in builds:
+            tag = origin_tag(row_project, origin, proj)
             out.append(
-                f"  {tag}build:{r[0]} \"{r[1]}\" open={int(r[2] or 0)} "
-                f"done={int(r[3] or 0)}")
+                f'  {tag}build:{ident} "{title}" open={opened} done={done} '
+                f'claimed={claimed} blocked={blocked}')
     except Exception:
         pass
 

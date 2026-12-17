@@ -165,6 +165,8 @@ at the printed path.
 **Active builds and standing decisions.** The full brief selects the newest
 five of each by ID. If more qualify, the heading shows the total in scope.
 For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
+Active build rows count child steps by status: `open` (not yet claimed),
+`done`, `claimed`, and `blocked`.
 Project totals include explicitly shared rows from other projects.
 
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after

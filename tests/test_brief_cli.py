@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from prebrief import Store, make_decision, project_events
+from prebrief import Store, make_decision, open_plan, project_events, set_plan_status
 
 
 class BriefCLI(unittest.TestCase):
@@ -60,3 +60,23 @@ class BriefCLI(unittest.TestCase):
         self.assertIn("billing-only", result.stdout)
         self.assertIn("docs-only", result.stdout)
         self.assertIn("(watermark 2)", result.stderr)
+
+    def test_active_build_shows_claimed_and_blocked_work(self):
+        db = self.root / "plans.db"
+        store = Store(str(db))
+        self.addCleanup(store.close)
+        root = open_plan(store, "lead", "s", "Review demo", project="sample")
+        empty = open_plan(store, "lead", "s", "No steps yet", project="sample")
+        for action in ("claim", "block", "done", None):
+            node = open_plan(store, "lead", "s", f"Example step {action}", kind="step",
+                             root_id=root, project="sample")
+            if action:
+                set_plan_status(store, "lead", "s", node, action,
+                                owner="reviewer", project="sample")
+        project_events(store)
+        result = self.brief("--db", str(db), "--project", "sample")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'build:{root} "Review demo" open=1 done=1 claimed=1 blocked=1',
+                      result.stdout)
+        self.assertIn(f'build:{empty} "No steps yet" open=0 done=0 claimed=0 blocked=0',
+                      result.stdout)
