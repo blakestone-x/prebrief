@@ -208,8 +208,10 @@ reset. A reset failure or reported replay halt exits nonzero. After fixing
 a replay halt, use `prebrief project --db example.db` to resume from the
 last committed event. `project` also exits nonzero if it cannot read the
 cursor or scan the log, or if a write halts the fold. Both `doctor` and
-`project` reject negative or non-integer cursors and cursors ahead of the
-log. Check the log and back up the store before rebuilding: a rebuild
+`project` reject negative or non-integer cursors and positive cursors that do not
+name an existing event, even below the log head. A gap between event IDs
+is fine; a cursor inside that gap is not. Back up the store and verify the
+log against a known good copy before rebuilding: a rebuild
 discards direct edits to projections. A successful run with
 `events=0` means no events were pending within the requested range.
 

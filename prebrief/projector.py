@@ -205,6 +205,12 @@ def _cursor_value(rows):
     return value
 
 
+def _cursor_in_gap(query, cursor, head):
+    """Gaps between events are legal, but the fold only saves actual event IDs."""
+    return 0 < cursor < head and not query(
+        "SELECT 1 FROM events WHERE id=?", (cursor,))
+
+
 def last_event_id(store):
     """The id of the last event folded into projections. 0 when never run."""
     try:
@@ -502,8 +508,13 @@ def project_events(store, upto=None):
         ctx.write(_STATE_DDL)
         state = ctx.write("SELECT last_event_id FROM projector_state WHERE id=1")
         cursor = _cursor_value(state)
-        if cursor and cursor > ctx.write("SELECT COALESCE(MAX(id),0) FROM events")[0][0]:
-            raise _InvalidCursor("projector cursor ahead of log; run prebrief doctor")
+        if cursor:
+            head = ctx.write("SELECT COALESCE(MAX(id),0) FROM events")[0][0]
+            if cursor > head:
+                raise _InvalidCursor("projector cursor ahead of log; run prebrief doctor")
+            if _cursor_in_gap(ctx.write, cursor, head):
+                raise _InvalidCursor(
+                    f"projector cursor points to missing event {cursor}; run prebrief doctor")
         stalled = False
         upto = _int_or(upto, None)
         has_project = any(r[1] == "project" for r in ctx.write("PRAGMA table_info(events)"))

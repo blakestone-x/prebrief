@@ -53,6 +53,31 @@ class RebuildCli(unittest.TestCase):
         self.assertEqual(self.sql("SELECT last_event_id FROM projector_state"), [(2,)])
         self.assertEqual(self.sql("SELECT choice FROM decision"), [("CSV",)])
 
+    def test_cursor_must_name_an_event_even_in_a_sparse_log(self):
+        self.sql("INSERT INTO events(id,kind) VALUES(4,'observation')")
+        self.sql("UPDATE projector_state SET last_event_id=3")
+        before = self.snapshot()
+        report = self.run_cli("doctor", "--json")
+        self.assertEqual(report.returncode, 1, report)
+        check = next(c for c in json.loads(report.stdout)["checks"]
+                     if c["check"] == "projector.cursor")
+        self.assertEqual(check["status"], "error")
+        self.assertIn("missing event 3", check["detail"])
+        self.assertIn("back up", check["fix"])
+        result = self.run_cli("project")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("missing event 3", result.stderr)
+        self.assertIn("last_event_id=None", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+
+        # The gap itself is legal. Only a cursor pointing into it is not.
+        self.sql("UPDATE projector_state SET last_event_id=2")
+        self.assertEqual(self.run_cli("doctor").returncode, 0)
+        result = self.run_cli("project")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("events=1", result.stdout)
+        self.assertIn("last_event_id=4", result.stdout)
+
     def test_missing_log_does_not_reset_projections_or_create_a_replacement(self):
         before = self.snapshot()
         self.sql("ALTER TABLE events RENAME TO saved_events")

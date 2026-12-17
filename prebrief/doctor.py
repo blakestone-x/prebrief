@@ -63,9 +63,9 @@ def run(store):
         has_state = store.execute_strict("SELECT name FROM sqlite_master WHERE type='table' "
                                          "AND name='projector_state'")
         cur = 0
+        from .projector import _cursor_in_gap, _cursor_value
         if has_state:
             cur = store.execute_strict("SELECT last_event_id FROM projector_state WHERE id=1")
-            from .projector import _cursor_value
             cur = _cursor_value(cur)
         # INSERT OR IGNORE consumes AUTOINCREMENT ids even on a dedupe hit.
         # Preserve negative lag for a cursor ahead of the log, but count
@@ -74,13 +74,17 @@ def run(store):
         if lag > 0:
             lag = store.execute_strict(
                 "SELECT COUNT(*) FROM events WHERE id > ?", (cur,))[0][0]
-        st = ERROR if lag < 0 else (WARN if lag > 500 else OK)
-        out.append(_check(
-            "projector.cursor", st,
-            f"cursor {cur} / log head {head} (lag {lag})",
-            "cursor ahead of log means deleted events or a bad advance; "
-            "run `prebrief rebuild`" if lag < 0 else
-            "run `prebrief project` to catch up" if lag > 500 else ""))
+        detail = f"cursor {cur} / log head {head} (lag {lag})"
+        if lag < 0 or _cursor_in_gap(store.execute_strict, cur, head):
+            reason = "cursor ahead of log" if lag < 0 else f"missing event {cur}"
+            out.append(_check(
+                "projector.cursor", ERROR, f"{detail}: {reason}",
+                "back up the store and verify the log against a known good copy "
+                "before replaying"))
+        else:
+            out.append(_check(
+                "projector.cursor", WARN if lag > 500 else OK, detail,
+                "run `prebrief project` to catch up" if lag > 500 else ""))
     except Exception as e:
         out.append(_check("projector.cursor", ERROR, f"uncheckable: {e}"))
 
