@@ -34,9 +34,10 @@ class HookCliIntegration(unittest.TestCase):
 
     def _run_hook(
         self, db: Path, cwd: Path, project: str, session: str,
+        event_name: str = "SessionStart",
     ) -> subprocess.CompletedProcess[str]:
         event = {
-            "hook_event_name": "SessionStart",
+            "hook_event_name": event_name,
             "session_id": session,
             "cwd": str(cwd),
         }
@@ -46,6 +47,33 @@ class HookCliIntegration(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8",
             timeout=30, check=False,
         )
+
+    def test_prompt_emits_update_mentioning_unchanged_only_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / "hook.db"
+            args = (db, root, "demo", "reader")
+            start = self._run_hook(*args)
+            self.assertIn("SessionStart", start.stdout, start.stderr)
+            with closing(Store(str(db))) as store:
+                eid = store.event("observation", "peer", "writer",
+                                  {"note": "schema unchanged, migrate clients"},
+                                  project="demo")
+                self.assertGreater(eid, 0)
+
+            update = self._run_hook(*args, "UserPromptSubmit")
+            self.assertEqual(update.returncode, 0, update.stderr)
+            with closing(Store(str(db))) as store:
+                watermark = store.execute_strict(
+                    "SELECT watermark FROM delivery WHERE item_ref='wm'")[0][0]
+                self.assertEqual(watermark, eid)
+            self.assertTrue(update.stdout, update.stderr)
+            output = json.loads(update.stdout)["hookSpecificOutput"]
+            self.assertEqual(output["hookEventName"], "UserPromptSubmit")
+            self.assertIn("schema unchanged, migrate clients", output["additionalContext"])
+
+            quiet = self._run_hook(*args, "UserPromptSubmit")
+            self.assertEqual((quiet.returncode, quiet.stdout, quiet.stderr), (0, "", ""))
 
     def test_full_session_and_project_identity(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prebrief-hook-") as temp:

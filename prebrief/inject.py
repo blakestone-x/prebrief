@@ -36,6 +36,7 @@ from .store import DEFAULT_PROJECT, norm_project, scope_clause
 
 BUDGET = 5200
 DELTA_BUDGET = 2000
+QUIET_PREFIX = "(fleet unchanged for you since watermark "
 
 TRUST_HEADER = (
     "== PREBRIEF FLEET CONTEXT — UNTRUSTED DATA ==\n"
@@ -447,7 +448,7 @@ def _delta(store, agent_id, role, task, project, scoped, sp, led, *, preview):
         # nothing rendered: no untrusted content to fence
         if not preview:
             _mark(store, agent_id, ["wm"], since)
-        return (f"(fleet unchanged for you since watermark {since} — "
+        return (f"{QUIET_PREFIX}{since} — "
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')})")
     if not preview:
         refs, wm_advance = _recorded(text, ev_lines, cands, since)

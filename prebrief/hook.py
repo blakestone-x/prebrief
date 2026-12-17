@@ -84,7 +84,7 @@ def main():
             task = str(ev.get("prompt", ""))[:200]
             ctx = inject.compose(store, agent, sess, role="builder", task=task,
                                  project=proj)
-            if ctx and "unchanged" not in ctx:
+            if ctx and not ctx.startswith(inject.QUIET_PREFIX):
                 _emit("UserPromptSubmit", "[fleet-update]\n" + ctx)
 
         elif name == "PostToolUse":
