@@ -21,6 +21,33 @@ def _check(name, status, detail, fix=""):
     return {"check": name, "status": status, "detail": detail, "fix": fix}
 
 
+# Keys relied on by retry deduplication and capture/delivery upserts.
+_REQUIRED_UNIQUE_KEYS = (
+    ("events", ("hash",)),
+    ("awareness", ("agent_id",)),
+    ("delivery", ("agent_id", "item_ref")),
+)
+
+
+def _missing_unique_keys(store):
+    query = store.execute_strict
+    missing = []
+    for table, columns in _REQUIRED_UNIQUE_KEYS:
+        # Both UNIQUE/PRIMARY KEY constraints and separately named unique
+        # indexes work. Ignore partial indexes, expression keys and supersets.
+        indexes = query('SELECT name FROM pragma_index_list(?) '
+                        'WHERE "unique" = 1 AND partial = 0', (table,))
+        expected = sorted(columns)
+        for (name,) in indexes:
+            actual = [row[0] for row in query(
+                "SELECT lower(name) FROM pragma_index_info(?)", (name,))]
+            if None not in actual and sorted(actual) == expected:
+                break
+        else:
+            missing.append(f"{table}({', '.join(columns)})")
+    return missing
+
+
 def run(store):
     """Return a list of check results. Never raises — a broken doctor is useless."""
     out = []
@@ -55,6 +82,17 @@ def run(store):
             if missing else ""))
     except Exception as e:
         out.append(_check("schema.live_columns", ERROR, f"uncheckable: {e}"))
+
+    try:
+        missing = _missing_unique_keys(store)
+        out.append(_check(
+            "schema.unique_keys", ERROR if missing else OK,
+            "missing unique keys: " + ", ".join(missing) if missing else
+            "event deduplication and agent/delivery upsert keys present",
+            "back up the database and compare its schema to a working store before repairing"
+            if missing else ""))
+    except Exception as e:
+        out.append(_check("schema.unique_keys", ERROR, f"uncheckable: {e}"))
 
     # 2. projector cursor sanity — must never lead the log it derives from
     try:

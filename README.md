@@ -300,6 +300,9 @@ may still create or update WAL sidecars (`-wal`, `-shm`). Checks see one
 snapshot, including commits still in the WAL. A missing store, missing columns,
 or a failed diagnostic query reports an error and exits nonzero. Use `--json`
 for individual check results. To create a new store, run `prebrief init`.
+The `schema.unique_keys` check also catches restored tables whose columns
+are intact but whose keys for event deduplication, agent registration, or
+delivery tracking are missing. Doctor reports these defects without repairing them.
 
 `memory.echo` checks current claim subjects in both `claim` and `claims`
 for signs that a brief was fed back into memory, including the hook markers
