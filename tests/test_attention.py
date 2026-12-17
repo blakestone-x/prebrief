@@ -1,7 +1,9 @@
 """The fleet brief should summarize real questions even in mixed event logs."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from prebrief import Store
 from prebrief.brief import attention
@@ -38,3 +40,19 @@ class FleetAttention(unittest.TestCase):
         traverse(self.store, "b", "other", [], project="beta")
         self.assertEqual(attention(self.store, project="alpha"),
                          ["  1x :: how to build?"])
+
+    def test_attention_window_excludes_old_text_timestamps_and_future_rows(self):
+        now = 1800000000  # 2027-01-15 08:00 UTC
+        for label, stamp in (
+            ("inclusive end", now),
+            ("exclusive start", now - 86400),
+            ("recent ISO", "2027-01-15T13:00:00+06:00"),
+            ("old ISO", "2027-01-14T07:59:59Z"),
+            ("future ISO", "2027-01-15T14:00:01+06:00"),
+            ("malformed", "not a date"),
+        ):
+            traverse(self.store, label, label, [])
+            self.store.execute_strict("UPDATE events SET ts=? WHERE actor=?", (stamp, label))
+        with patch.object(time, "time", return_value=now):
+            self.assertCountEqual(attention(self.store, limit=10),
+                                  ["  1x :: inclusive end", "  1x :: recent ISO"])

@@ -1,10 +1,14 @@
 """Operator briefs inspect existing snapshots rather than initializing them."""
+import json
 import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from prebrief import Store, make_decision, open_plan, project_events, set_plan_status
@@ -80,3 +84,33 @@ class BriefCLI(unittest.TestCase):
                       result.stdout)
         self.assertIn(f'build:{empty} "No steps yet" open=0 done=0 claimed=0 blocked=0',
                       result.stdout)
+
+
+    def test_attention_displays_only_recent_questions_in_the_selected_project(self):
+        db = self.root / "attention.db"
+        now = time.time()
+        east = timezone(timedelta(hours=5, minutes=30))
+        with closing(Store(str(db))) as store:
+            for question, stamp, project in (
+                ("recent question", now - 60, "alpha"),
+                ("recent question", datetime.fromtimestamp(now - 3600, east).isoformat(), "alpha"),
+                ("stale ISO question", datetime.fromtimestamp(now - 90000, east).isoformat(), "alpha"),
+                ("future epoch question", now + 3600, "alpha"),
+                ("future ISO question", datetime.fromtimestamp(now + 3600, east).isoformat(), "alpha"),
+                ("malformed timestamp question", "not a date", "alpha"),
+                ("different project question", now - 60, "beta"),
+            ):
+                store.execute_strict(
+                    "INSERT INTO events(kind, ts, payload, project) VALUES('observation', ?, ?, ?)",
+                    (stamp, json.dumps({"traversal": True, "q": question}), project))
+        before = db.read_bytes()
+        result = self.brief("--db", str(db), "--project", "alpha")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-- FLEET ATTENTION (most-asked, 24h) --", result.stdout)
+        self.assertIn("2x :: recent question", result.stdout)
+        self.assertNotIn("stale ISO question", result.stdout)
+        self.assertNotIn("future epoch question", result.stdout)
+        self.assertNotIn("future ISO question", result.stdout)
+        self.assertNotIn("malformed timestamp question", result.stdout)
+        self.assertNotIn("different project question", result.stdout)
+        self.assertEqual(db.read_bytes(), before)

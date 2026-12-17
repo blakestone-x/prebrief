@@ -16,7 +16,7 @@ operator-level callers (`prebrief brief`).
 import json
 import time
 
-from .store import iso_julian_day, norm_project, scope_clause
+from .store import iso_julian_day, norm_project, scope_clause, timestamp_in_window
 
 BUDGET_CHARS = 5200   # ~1,300 tokens hard ceiling for the full brief
 
@@ -245,12 +245,12 @@ def attention(store, limit=4, hours=24, project=None):
     own, op = scope_clause(None if project is None else norm_project(project),
                            shared=False)
     try:
-        cutoff = time.time() - hours * 3600
+        now = time.time()
         rows = store.sql(
             "SELECT payload FROM events "
-            f"WHERE kind='observation' AND ts > ? AND {own} "
+            f"WHERE kind='observation' AND {timestamp_in_window('ts')} AND {own} "
             "ORDER BY id DESC LIMIT 200",
-            (cutoff,) + op)
+            (now - hours * 3600, now) + op)
         counts = {}
         for (raw,) in rows:
             try:

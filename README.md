@@ -293,6 +293,8 @@ view across **all projects**. Missing or incomplete stores now exit nonzero
 instead of looking like an empty fleet. Run `prebrief init` to create a new
 store intentionally. Individual brief sections remain best-effort; use
 `doctor` for diagnostics. The WAL sidecar caveat below applies to both commands.
+The brief’s 24-hour attention section excludes future and invalid timestamps
+and uses the same time window as `prebrief stats`, including legacy ISO dates.
 
 The default store is `~/.prebrief/prebrief.db`. Set `PREBRIEF_DB` to use
 another path. `prebrief doctor --db /path/to/scratch.db` selects a specific

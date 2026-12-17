@@ -204,6 +204,30 @@ def iso_julian_day(col):
                    ELSE julianday({col}, 'utc') END"""
 
 
+def timestamp_in_window(col):
+    """SQLite predicate with ?1 (exclusive start) and ?2 (inclusive end).
+
+    Bind start and end first; other query parameters follow.
+    Keep the epoch range indexable. Legacy ISO strings may coexist with
+    numeric timestamps, even on a REAL column. Interpret naive ISO as local,
+    as before; let SQLite honor explicit UTC and numeric offsets directly.
+    """
+    iso = iso_julian_day(col)
+    return f"""(
+        ({col} > ?1 AND {col} <= ?2 AND typeof({col}) IN ('integer','real'))
+        OR ({col} >= '' AND typeof({col}) = 'text' AND
+            CASE
+                WHEN {col} LIKE '____-__-__%' THEN
+                    {iso} > julianday(?1, 'unixepoch') AND
+                    {iso} <= julianday(?2, 'unixepoch')
+                WHEN json_valid({col}) THEN
+                    json_type({col}) IN ('integer','real') AND
+                    CAST({col} AS REAL) > ?1 AND CAST({col} AS REAL) <= ?2
+            END
+        )
+    )"""
+
+
 def scope_clause(project, prefix="", shared=True):
     """(where_fragment, params) restricting a table to one project.
 

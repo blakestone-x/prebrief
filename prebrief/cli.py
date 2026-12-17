@@ -292,39 +292,15 @@ def cmd_rebuild(args):
 
 # ------------------------------------------------------------------- assess
 
-def _in_window(col):
-    """SQLite predicate with ?1 (exclusive start) and ?2 (inclusive end).
-
-    Keep the epoch range indexable. Legacy ISO strings may coexist with
-    numeric timestamps, even on a REAL column. Interpret naive ISO as local,
-    as before; let SQLite honor explicit UTC and numeric offsets directly.
-    """
-    from prebrief.store import iso_julian_day
-    iso = iso_julian_day(col)
-    return f"""(
-        ({col} > ?1 AND {col} <= ?2 AND typeof({col}) IN ('integer','real'))
-        OR ({col} >= '' AND typeof({col}) = 'text' AND
-            CASE
-                WHEN {col} LIKE '____-__-__%' THEN
-                    {iso} > julianday(?1, 'unixepoch') AND
-                    {iso} <= julianday(?2, 'unixepoch')
-                WHEN json_valid({col}) THEN
-                    json_type({col}) IN ('integer','real') AND
-                    CAST({col} AS REAL) > ?1 AND CAST({col} AS REAL) <= ?2
-            END
-        )
-    )"""
-
-
-
 def _assess_stats(store, *, counts_only=False):
     """Last-24h activity. Never publish an empty report on a failed read."""
     from prebrief.brief import live_agent_filter
+    from prebrief.store import timestamp_in_window
 
     query = store.execute_strict
     now = time.time()
     window = (now - 86400, now)
-    recent = _in_window("ts")
+    recent = timestamp_in_window("ts")
     s = {}
     s["sessions_started"] = query(
         f"SELECT count(*) FROM events WHERE kind='session.start' AND {recent}",
@@ -332,7 +308,7 @@ def _assess_stats(store, *, counts_only=False):
     s["deliveries"] = query(
         "SELECT count(*), count(DISTINCT agent_id) FROM delivery "
         "WHERE item_ref NOT IN ('manual','wm') "
-        f"AND {_in_window('delivered_at')}", window)
+        f"AND {timestamp_in_window('delivered_at')}", window)
     # Legacy rows can be truncated. Guard JSON functions with CASE rather
     # than relying on SQL predicate order. Only client.traverse's boolean
     # marker counts; a previous assessment can mention "traversal" in prose.
