@@ -13,12 +13,18 @@ rows explicitly marked shared) are rendered, and any row from another project
 carries a [from project:X] tag. project=None keeps the pre-R2 unscoped view for
 operator-level callers (`prebrief brief`).
 """
-import json
 import time
 
 from .store import iso_julian_day, norm_project, scope_clause, timestamp_in_window
 
 BUDGET_CHARS = 5200   # ~1,300 tokens hard ceiling for the full brief
+
+# SQLite trim defaults to ASCII space; match the question renderer's str.strip.
+_QUESTION_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 _SCOPED_MANUAL = """
 -- HOW TO GO DEEPER (project-scoped APIs) --
@@ -247,26 +253,16 @@ def attention(store, limit=4, hours=24, project=None):
     try:
         now = time.time()
         rows = store.sql(
-            "SELECT payload FROM events "
-            f"WHERE kind='observation' AND {timestamp_in_window('ts')} AND {own} "
-            "ORDER BY id DESC LIMIT 200",
-            (now - hours * 3600, now) + op)
+            "WITH observations AS ("
+            " SELECT id, CASE WHEN json_valid(payload) THEN payload END AS body "
+            f"FROM events WHERE kind='observation' AND {timestamp_in_window('ts')} AND {own}"
+            ") SELECT trim(json_extract(body,'$.q'), ?) AS question FROM observations "
+            "WHERE json_type(body,'$.traversal')='true' AND json_type(body,'$.q')='text' "
+            "AND question <> '' ORDER BY id DESC LIMIT 200",
+            (now - hours * 3600, now) + op + (_QUESTION_WHITESPACE,))
         counts = {}
-        for (raw,) in rows:
-            try:
-                p = json.loads(raw)
-            except Exception:
-                continue
-            # Match assessment: only an explicit JSON true marks a
-            # traversal. Other observations need not even be objects.
-            if not isinstance(p, dict) or p.get("traversal") is not True:
-                continue
-            question = p.get("q")
-            if not isinstance(question, str):
-                continue
-            q = question.strip()
-            if q:
-                counts[q] = counts.get(q, 0) + 1
+        for (question,) in rows:
+            counts[question] = counts.get(question, 0) + 1
         top = sorted(counts.items(), key=lambda kv: -kv[1])[:limit]
         lines = [f"  {n}x :: {_line_head(q, 90)}" for q, n in top]
     except Exception:

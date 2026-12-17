@@ -41,6 +41,13 @@ class FleetAttention(unittest.TestCase):
         self.assertEqual(attention(self.store, project="alpha"),
                          ["  1x :: how to build?"])
 
+    def test_sample_still_caps_to_the_latest_200_questions(self):
+        traverse(self.store, "old", "oldest but still recent", [])
+        for n in range(200):
+            self.store.event("observation", "recent", "notes",
+                             {"traversal": True, "q": "current question", "n": n})
+        self.assertEqual(attention(self.store), ["  200x :: current question"])
+
     def test_attention_window_excludes_old_text_timestamps_and_future_rows(self):
         now = 1800000000  # 2027-01-15 08:00 UTC
         for label, stamp in (

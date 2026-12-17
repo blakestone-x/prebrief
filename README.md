@@ -297,6 +297,8 @@ store intentionally. Individual brief sections remain best-effort; use
 `doctor` for diagnostics. The WAL sidecar caveat below applies to both commands.
 The brief’s 24-hour attention section excludes future and invalid timestamps
 and uses the same time window as `prebrief stats`, including legacy ISO dates.
+It ranks up to the 200 most recently recorded questions in scope, ignoring
+non-question observations before applying that cap.
 
 The default store is `~/.prebrief/prebrief.db`. Set `PREBRIEF_DB` to use
 another path. `prebrief doctor --db /path/to/scratch.db` selects a specific

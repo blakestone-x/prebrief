@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from prebrief import Store, make_decision, open_plan, project_events, set_plan_status
+from prebrief.client import traverse
 
 
 class BriefCLI(unittest.TestCase):
@@ -44,6 +45,26 @@ class BriefCLI(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(self.default.parent.exists())
         self.assertEqual(legacy.read_bytes(), before)
+
+    def test_attention_cap_ignores_ordinary_and_blank_observations(self):
+        db = self.root / "questions.db"
+        with closing(Store(str(db))) as store:
+            traverse(store, "sam", "Which glaze is ready?", [], project="demo")
+            traverse(store, "lee", " Which glaze is ready? ", [], project="demo")
+            traverse(store, "kim", "Other project question", [], project="other")
+            for n in range(211):
+                payload = ({"status": "ready", "n": n} if n % 2 else
+                           {"traversal": True, "q": "\u3000\t ", "n": n})
+                store.event("observation", "notes", "s", payload, project="demo")
+            store.event("observation", "malformed", "s", {}, project="demo")
+            store.execute_strict("UPDATE events SET payload='{' WHERE actor='malformed'")
+        snapshot = db.read_bytes()
+        result = self.brief("--db", str(db), "--project", "demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("FLEET ATTENTION", result.stdout)
+        self.assertIn("2x :: Which glaze is ready?", result.stdout)
+        self.assertNotIn("Other project question", result.stdout)
+        self.assertEqual(db.read_bytes(), snapshot)
 
     def test_explicit_db_sees_wal_and_preserves_scope(self):
         db = self.root / "fleet snapshot.db"
