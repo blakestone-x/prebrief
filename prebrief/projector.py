@@ -532,6 +532,7 @@ def project_events(store, upto=None):
                     (cursor, _SCAN_LIMIT))
             if not rows:
                 break
+            rescan = False
             for eid, ts, kind, actor, payload, project in rows:
                 eid = _int_or(eid, 0)
                 fn = _HANDLERS.get(str(kind or ""))
@@ -540,6 +541,15 @@ def project_events(store, upto=None):
                 before = dict(ctx.counts)
                 try:
                     with _txn(store):
+                        # The batch was read before acquiring this write lock.
+                        # If another projector advanced the cursor, discard
+                        # the old batch and scan again under the same limit.
+                        current = _cursor_value(ctx.write(
+                            "SELECT last_event_id FROM projector_state WHERE id=1"))
+                        if current != cursor:
+                            cursor = current
+                            rescan = True
+                            break
                         if fn is None:
                             # Unknown kind: not an error. The log is allowed to
                             # carry kinds this projector does not model.
@@ -574,7 +584,9 @@ def project_events(store, upto=None):
                     break
                 ctx.counts["events"] += 1
                 cursor = max(cursor, eid)
-            if stalled or len(rows) < _SCAN_LIMIT:
+            if stalled:
+                break
+            if not rescan and len(rows) < _SCAN_LIMIT:
                 break
         if not stalled and not ctx.counts["events"]:
             # A successful empty fold still initializes or refreshes the

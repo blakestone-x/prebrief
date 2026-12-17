@@ -215,7 +215,9 @@ name an existing event, even below the log head. A gap between event IDs
 is fine; a cursor inside that gap is not. Back up the store and verify the
 log against a known good copy before rebuilding: a rebuild
 discards direct edits to projections. A successful run with
-`events=0` means no events were pending within the requested range.
+`events=0` means this invocation did not need to fold any events in the
+requested range. If another projector advances the cursor during a run,
+`project` rereads its position rather than reapplying a stale batch.
 
 `prebrief doctor` warns when more than 500 events await projection. It
 counts pending rows, not gaps in event IDs left by duplicate submissions.
