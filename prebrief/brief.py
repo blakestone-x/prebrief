@@ -123,7 +123,8 @@ def _full_brief_body(store, project, *, strict=False):
     proj = None if project is None else norm_project(project)
     scoped, sp = scope_clause(proj)                       # project + shared
     own, op = scope_clause(proj, shared=False)            # project only
-    nscoped, nsp = scope_clause(proj, prefix="n")         # aliased join
+    nscoped, nsp = scope_clause(proj, prefix="n")         # goal visibility
+    cscoped, csp = scope_clause(proj, prefix="c")         # child visibility
     with _brief_section("the event watermark", strict):
         rows = read(
             f"SELECT COALESCE(MAX(id),0) FROM events WHERE {own}", op)
@@ -156,9 +157,10 @@ def _full_brief_body(store, project, *, strict=False):
             "SUM(CASE WHEN c.status='claimed' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN c.status='blocked' THEN 1 ELSE 0 END), "
             "COALESCE(n.project,'default'), COALESCE(n.origin,''), COUNT(*) OVER () "
-            "FROM plan_node n LEFT JOIN plan_node c ON c.root_id = n.id "
+            # Scope the join, not the WHERE: keep visible goals with no visible children.
+            f"FROM plan_node n LEFT JOIN plan_node c ON c.root_id = n.id AND {cscoped} "
             f"WHERE {active_build_filter('n')} AND {nscoped} "
-            "GROUP BY n.id, n.title ORDER BY n.id DESC LIMIT 5", nsp)
+            "GROUP BY n.id, n.title ORDER BY n.id DESC LIMIT 5", csp + nsp)
         count = _overflow(builds)
         out.append(f"\n-- ACTIVE BUILDS ({count}) --" if count else "\n-- ACTIVE BUILDS --")
         for ident, title, opened, done, claimed, blocked, row_project, origin, _ in builds:

@@ -139,6 +139,8 @@ an older completion cannot rewind the stored event watermark.
 and future timestamps do not count. The brief shows the eight most recent in scope and the total
 when there are more. The assessment counts the full fleet at report time.
 A heartbeat refreshes presence; ending a session removes it immediately.
+Scoped briefs count only visible steps in each build, even when another project
+shares a build but keeps some of its steps private.
 
 **Offline counts.** Run `prebrief stats --db fleet.db` on an existing store
 (or omit `--db` to use the configured store). JSON separates `last_24h`

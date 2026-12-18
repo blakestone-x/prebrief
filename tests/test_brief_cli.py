@@ -96,6 +96,42 @@ class BriefCLI(unittest.TestCase):
                 self.assertEqual(db.read_bytes(), before)
                 self.assertFalse(list(self.root.glob(f"synthetic-{table}.db-*")))
 
+    def test_shared_build_counts_only_visible_steps_in_fresh_handoff(self):
+        db = self.root / "scoped-builds.db"
+        with closing(Store(str(db))) as store:
+            shared = open_plan(store, "lead", "s", "Shared review", project="source", shared=1)
+            hidden_only = open_plan(store, "lead", "s", "Shared with hidden work",
+                                    project="source", shared=1)
+            step = open_plan(store, "lead", "s", "Public step", kind="step",
+                             root_id=shared, project="source", shared=1)
+            open_plan(store, "lead", "s", "Private done", kind="step",
+                      root_id=shared, project="source", status="done")
+            open_plan(store, "lead", "s", "Private blocked", kind="step",
+                      root_id=hidden_only, project="source", status="blocked")
+            self.assertGreater(step, 0)
+            self.assertEqual(project_events(store)["errors"], 0)
+
+        env = {**os.environ, "PREBRIEF_DB": str(self.default), "PYTHONIOENCODING": "utf-8"}
+        recipient = subprocess.run(
+            [sys.executable, "-m", "prebrief", "payload", "fresh-reviewer", "s",
+             "--preview", "--db", str(db), "--project", "reader"],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, encoding="utf-8", timeout=10, env=env,
+        )
+        self.assertEqual(recipient.returncode, 0, recipient.stderr)
+        self.assertIn(f'[from project:source] build:{shared} "Shared review" '
+                      'open=1 done=0 claimed=0 blocked=0', recipient.stdout)
+        self.assertIn(f'build:{hidden_only} "Shared with hidden work" '
+                      'open=0 done=0 claimed=0 blocked=0', recipient.stdout)
+
+        for flags in ((), ("--project", "source")):
+            operator = self.brief("--db", str(db), *flags)
+            self.assertEqual(operator.returncode, 0, operator.stderr)
+            self.assertIn(f'build:{shared} "Shared review" open=1 done=1 claimed=0 blocked=0',
+                          operator.stdout)
+            self.assertIn(f'build:{hidden_only} "Shared with hidden work" '
+                          'open=0 done=0 claimed=0 blocked=1', operator.stdout)
+
     def test_empty_valid_store_is_not_a_read_failure(self):
         db = self.root / "empty.db"
         Store(str(db)).close()
