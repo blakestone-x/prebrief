@@ -13,6 +13,7 @@ rows explicitly marked shared) are rendered, and any row from another project
 carries a [from project:X] tag. project=None keeps the pre-R2 unscoped view for
 operator-level callers (`prebrief brief`).
 """
+from contextlib import contextmanager
 import time
 
 from .store import iso_julian_day, norm_project, scope_clause, timestamp_in_window
@@ -108,20 +109,29 @@ def _overflow(rows):
     return ""
 
 
-def _full_brief_body(store, project):
-    """Render the data sections. A section that errors is simply absent."""
+@contextmanager
+def _brief_section(label, strict):
+    try:
+        yield
+    except Exception:
+        if strict:
+            # The CLI reports an actionable failure, not SQL or storage details.
+            raise RuntimeError(f"could not read {label}; run prebrief doctor") from None
+
+
+def _full_brief_body(store, project, *, strict=False):
+    """Render data, failing open for agents but not for operator reads."""
+    read = store.execute_strict if strict else store.sql
     out = []
     wm = 0
     proj = None if project is None else norm_project(project)
     scoped, sp = scope_clause(proj)                       # project + shared
     own, op = scope_clause(proj, shared=False)            # project only
     nscoped, nsp = scope_clause(proj, prefix="n")         # aliased join
-    try:
-        rows = store.sql(
+    with _brief_section("the event watermark", strict):
+        rows = read(
             f"SELECT COALESCE(MAX(id),0) FROM events WHERE {own}", op)
         wm = int(rows[0][0]) if rows else 0
-    except Exception:
-        wm = 0
     out.append(f"== FLEET BRIEF @ {_ts()} (watermark {wm}) ==")
     if proj is not None:
         out.append(f"Scope: project '{proj}' (plus rows other projects "
@@ -130,9 +140,9 @@ def _full_brief_body(store, project):
                "regenerate via prebrief.brief.full_brief.")
 
     # -- presence: who is alive and what they hold -------------------------
-    try:
+    with _brief_section("fleet presence", strict):
         present, params = live_agent_filter(proj)
-        live = store.sql(
+        live = read(
             "SELECT agent_id, role, status, substr(COALESCE(task_head,''),1,60), "
             f"COUNT(*) OVER () FROM awareness WHERE {present} "
             f"ORDER BY {_HEARTBEAT} DESC, agent_id LIMIT 8", params)
@@ -140,12 +150,10 @@ def _full_brief_body(store, project):
         out.append(f"\n-- LIVE AGENTS ({count}) --")
         for r in live:
             out.append(f"  {r[0]} [{r[1]}/{r[2]}] {r[3]}")
-    except Exception:
-        pass
 
     # -- active builds: open plan state ------------------------------------
-    try:
-        builds = store.sql(
+    with _brief_section("active builds", strict):
+        builds = read(
             "SELECT n.id, n.title, "
             "SUM(CASE WHEN c.status='open' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN c.status='done' THEN 1 ELSE 0 END), "
@@ -163,12 +171,10 @@ def _full_brief_body(store, project):
             out.append(
                 f'  {tag}build:{ident} "{title}" open={opened} done={done} '
                 f'claimed={claimed} blocked={blocked}')
-    except Exception:
-        pass
 
     # -- standing decisions ------------------------------------------------
-    try:
-        decs = store.sql(
+    with _brief_section("standing decisions", strict):
+        decs = read(
             "SELECT id, subject, substr(COALESCE(choice,''),1,70), "
             "COALESCE(project,'default'), COALESCE(origin,''), COUNT(*) OVER () FROM decision "
             f"WHERE status='standing' AND {scoped} "
@@ -180,33 +186,29 @@ def _full_brief_body(store, project):
             for r in decs:
                 out.append(f"  {origin_tag(r[3], r[4], proj)}d{r[0]} "
                            f"[{r[1]}] {r[2]}")
-    except Exception:
-        pass
 
     # -- risk surface: what bites people lately ----------------------------
-    try:
+    with _brief_section("recent tool activity", strict):
         now = time.time()
         recent = timestamp_in_window("ts")
         params = (now - 86400, now) + op
         out.append("\n-- RISK SURFACE (24h) --")
-        for r in store.sql(
+        for r in read(
                 "SELECT tool, COUNT(*) n, "
                 "ROUND(1.0*SUM(is_error)/COUNT(*),3) err "
                 f"FROM tool_events WHERE {recent} AND {own} GROUP BY tool "
                 "HAVING n >= 20 AND err > 0 ORDER BY err DESC LIMIT 3", params):
             out.append(f"  tool {r[0]}: err {r[2]} over n={r[1]}")
-        for r in store.sql(
+        for r in read(
                 "SELECT path, ROUND(1.0*SUM(is_error)/COUNT(*),3) err, "
                 "COUNT(*) touches FROM tool_events WHERE path IS NOT NULL "
                 f"AND {recent} AND {own} "
                 "GROUP BY path HAVING touches >= 10 AND err > 0 "
                 "ORDER BY err DESC LIMIT 3", params):
             out.append(f"  path {str(r[0])[:70]}: err {r[1]} over {r[2]} touches")
-    except Exception:
-        pass
 
     # -- fleet attention: what agents kept asking (24h) --------------------
-    att = attention(store, project=proj)
+    att = attention(store, project=proj, strict=strict)
     if att:
         out.append("\n-- FLEET ATTENTION (most-asked, 24h) --")
         out.extend(att)
@@ -214,9 +216,9 @@ def _full_brief_body(store, project):
     return "\n".join(out), wm
 
 
-def _bounded_first_contact(store, project, budget, inline=""):
+def _bounded_first_contact(store, project, budget, inline="", *, strict=False):
     """Fit data and the complete manual, returning (text, watermark, has_manual)."""
-    body, wm = _full_brief_body(store, project)
+    body, wm = _full_brief_body(store, project, strict=strict)
     manual = "\n" + _manual(project)
     complete = body + manual + inline
     if len(complete) <= budget:
@@ -235,9 +237,9 @@ def _bounded_first_contact(store, project, budget, inline=""):
     return fitted, wm, bool(suffix)
 
 
-def full_brief(store, project=None):
-    """Render the full fleet brief, within its character budget."""
-    text, wm, _ = _bounded_first_contact(store, project, BUDGET_CHARS)
+def full_brief(store, project=None, *, strict=False):
+    """Render the full fleet brief. Strict operator reads reject failed sections."""
+    text, wm, _ = _bounded_first_contact(store, project, BUDGET_CHARS, strict=strict)
     return text, wm
 
 
@@ -270,16 +272,17 @@ def delta_brief(store, since, project=None):
     return "\n".join(out), new_wm
 
 
-def attention(store, limit=4, hours=24, project=None):
+def attention(store, limit=4, hours=24, project=None, *, strict=False):
     """Aggregate traversal observations: what the fleet kept asking lately.
     Returns formatted lines (possibly empty). Scoped to one project when given
     — what another tenant is searching for is that tenant's business."""
     lines = []
     own, op = scope_clause(None if project is None else norm_project(project),
                            shared=False)
-    try:
+    read = store.execute_strict if strict else store.sql
+    with _brief_section("recent traversal observations", strict):
         now = time.time()
-        rows = store.sql(
+        rows = read(
             "WITH observations AS ("
             " SELECT id, CASE WHEN json_valid(payload) THEN payload END AS body "
             f"FROM events WHERE kind='observation' AND {timestamp_in_window('ts')} AND {own}"
@@ -292,6 +295,4 @@ def attention(store, limit=4, hours=24, project=None):
             counts[question] = counts.get(question, 0) + 1
         top = sorted(counts.items(), key=lambda kv: -kv[1])[:limit]
         lines = [f"  {n}x :: {_line_head(q, 90)}" for q, n in top]
-    except Exception:
-        pass
     return lines

@@ -214,7 +214,7 @@ def cmd_brief(args):
     try:
         if missing_columns(store):
             raise RuntimeError("incomplete store schema; run prebrief doctor")
-        text, wm = brief.full_brief(store, project=args.project)
+        text, wm = brief.full_brief(store, project=args.project, strict=True)
     finally:
         store.close()
     print(text)

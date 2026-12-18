@@ -48,6 +48,62 @@ class BriefCLI(unittest.TestCase):
         self.assertFalse(self.default.parent.exists())
         self.assertEqual(legacy.read_bytes(), before)
 
+    def test_operator_refuses_failed_sections_without_changing_first_contact_fallback(self):
+        for table, column, section in (
+            ("awareness", "updated_at", "fleet presence"),
+            ("events", "payload", "recent traversal observations"),
+        ):
+            with self.subTest(section=section):
+                db = self.root / f"synthetic-{table}.db"
+                with closing(Store(str(db))) as store:
+                    register(store, "sample-agent", "s", "builder", "review sample", "demo")
+                    traverse(store, "sample-agent", "synthetic test question", [], project="demo")
+                with closing(sqlite3.connect(db)) as conn:
+                    # Preserve the schema names so this fails during the actual
+                    # section read, not the upfront missing-column check.
+                    columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+                    fields = [
+                        f"abs(-9223372036854775808) AS {col}" if col == column else col
+                        for col in columns
+                    ]
+                    conn.execute(f"ALTER TABLE {table} RENAME TO fixture_source")
+                    conn.execute(f"CREATE VIEW {table} AS SELECT {', '.join(fields)} FROM fixture_source")
+                    conn.execute("PRAGMA journal_mode=DELETE")
+                before = db.read_bytes()
+
+                failed = self.brief("--db", str(db), "--project", "demo")
+                self.assertEqual(failed.returncode, 1, failed.stdout)
+                self.assertEqual(failed.stdout, "")
+                self.assertIn(f"could not read {section}; run prebrief doctor", failed.stderr)
+                for hidden in (str(db), "integer overflow", "SELECT", "fixture_source", "Traceback"):
+                    self.assertNotIn(hidden, failed.stderr)
+
+                preview = subprocess.run(
+                    [sys.executable, "-m", "prebrief", "payload", "reviewer", "s",
+                     "--preview", "--db", str(db), "--project", "demo"],
+                    cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                    encoding="utf-8", timeout=10,
+                )
+                self.assertEqual(preview.returncode, 0, preview.stderr)
+                self.assertIn("-- HOW TO GO DEEPER (project-scoped APIs) --", preview.stdout)
+                self.assertIn("integer overflow", preview.stderr)
+                if table == "awareness":
+                    self.assertIn("1x :: synthetic test question", preview.stdout)
+                    self.assertIn("-- LIVE AGENTS (0) --", preview.stdout)
+                else:
+                    self.assertIn("-- LIVE AGENTS (1) --", preview.stdout)
+                    self.assertNotIn("synthetic test question", preview.stdout)
+                self.assertEqual(db.read_bytes(), before)
+                self.assertFalse(list(self.root.glob(f"synthetic-{table}.db-*")))
+
+    def test_empty_valid_store_is_not_a_read_failure(self):
+        db = self.root / "empty.db"
+        Store(str(db)).close()
+        result = self.brief("--db", str(db), "--project", "demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-- LIVE AGENTS (0) --", result.stdout)
+        self.assertIn("(watermark 0)", result.stderr)
+
     def test_first_contact_keeps_complete_guidance_in_a_busy_fleet(self):
         db = self.root / "busy.db"
         with closing(Store(str(db))) as store:

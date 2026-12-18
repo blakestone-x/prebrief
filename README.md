@@ -192,6 +192,12 @@ counts presence at the time `stats` ran against its input store, across that
 store's projects. They can be different ages and scopes. Do not sum the
 counts or assume they identify the same agents.
 
+**Operator briefs.** `prebrief brief --db fleet.db` reads an existing
+store without writing. If a section cannot be read, the command exits
+nonzero and identifies the failed section instead of printing a partial
+brief that looks complete. A valid empty store still prints its brief.
+Agent-facing payloads retain their best-effort behavior.
+
 **Active builds and standing decisions.** The full brief selects the newest
 five of each by ID. If more qualify, the heading shows the total in scope.
 For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
