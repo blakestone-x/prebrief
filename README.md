@@ -162,6 +162,27 @@ reading stats or writing the report fails, the previous report stays
 intact. If only the observation fails, the new report is still available
 at the printed path.
 
+**Optional Lane Manager handoff.** [This example](examples/suite_status.py)
+puts the saved restore plan beside Prebrief's live-agent count. From this
+checkout, with Lane Manager's `lm` already available and a Prebrief backup
+snapshot in a scratch directory, run:
+
+```bash
+lm --list --summary --json > lane-summary.json
+python -m prebrief stats --db ./scratch/backup.db > prebrief-stats.json
+python examples/suite_status.py lane-summary.json prebrief-stats.json
+```
+
+You can also supply existing JSON reports directly. For this workflow, use a
+snapshot produced by `prebrief backup`, not a live SQLite database or a
+filesystem copy of one. The example reads only the JSON files and writes
+nothing back. It rejects detailed lane inventories rather than reading out
+names, paths, IDs, or transcript data. The two reports are sampled separately:
+Lane Manager counts saves in its local inventory when exported; Prebrief
+counts presence at the time `stats` ran against its input store, across that
+store's projects. They can be different ages and scopes. Do not sum the
+counts or assume they identify the same agents.
+
 **Active builds and standing decisions.** The full brief selects the newest
 five of each by ID. If more qualify, the heading shows the total in scope.
 For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
