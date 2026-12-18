@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -159,6 +160,75 @@ class PayloadPreview(unittest.TestCase):
             self.assertIn(f"build:{shared}", refs)
             self.assertNotIn(f"build:{closed}", refs)
             self.assertNotIn(f"build:{abandoned}", refs)
+            self.assertIn("fleet unchanged", payload("--preview"))
+
+    def test_overlapping_cli_payloads_cannot_rewind_the_recipient_watermark(self):
+        # The wrapper only pauses the older call at its real ledger write.
+        # Both scheduled calls still enter the same CLI and use real SQLite.
+        pause = """
+import sys
+import time
+from pathlib import Path
+from prebrief import inject
+from prebrief.cli import main
+
+ready, proceed = map(Path, sys.argv[1:3])
+record = inject._mark
+
+def delayed(*args):
+    ready.touch()
+    deadline = time.monotonic() + 8
+    while not proceed.exists():
+        if time.monotonic() > deadline:
+            raise SystemExit("timed out waiting for the newer payload")
+        time.sleep(0.01)
+    return record(*args)
+
+inject._mark = delayed
+raise SystemExit(main(sys.argv[3:]))
+"""
+        with tempfile.TemporaryDirectory() as tmp, closing(Store(str(Path(tmp) / "fleet.db"))) as store:
+            root = Path(tmp)
+            args = ["payload", "reviewer", "s", "--db", str(root / "fleet.db"),
+                    "--project", "demo"]
+            options = {
+                "cwd": Path(__file__).resolve().parents[1],
+                "encoding": "utf-8",
+                "env": {**os.environ, "PYTHONIOENCODING": "utf-8"},
+            }
+
+            def payload(*flags):
+                result = subprocess.run([sys.executable, "-m", "prebrief", *args, *flags],
+                                        capture_output=True, timeout=8, check=True, **options)
+                self.assertEqual(result.stderr, "")
+                return result.stdout
+
+            def watermark():
+                return store.execute_strict(
+                    "SELECT watermark FROM delivery WHERE agent_id='reviewer' AND item_ref='wm'")[0][0]
+
+            self.assertIn("FLEET BRIEF", payload())
+            first = store.event("observation", "lead", "s", {"state": "first"}, project="demo")
+            ready, proceed = root / "ready", root / "proceed"
+            with subprocess.Popen([sys.executable, "-c", pause, str(ready), str(proceed), *args],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as older:
+                try:
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and older.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(ready.exists(), "older payload did not reach the write barrier")
+                    second = store.event("observation", "lead", "s", {"state": "second"}, project="demo")
+                    self.assertGreater(second, first)
+                    self.assertIn(f"e{second} observation", payload())
+                    self.assertEqual(watermark(), second)
+                finally:
+                    proceed.touch()
+                earlier, errors = older.communicate(timeout=8)
+                self.assertEqual(older.returncode, 0, errors)
+                self.assertEqual(errors, "")
+                self.assertIn(f"e{first} observation", earlier)
+                self.assertNotIn(f"e{second} observation", earlier)
+            self.assertEqual(watermark(), second, "the older payload rewound the watermark")
             self.assertIn("fleet unchanged", payload("--preview"))
 
     def test_oversized_preview_never_asks_a_curator(self):

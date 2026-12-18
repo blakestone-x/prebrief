@@ -131,6 +131,8 @@ the `session` argument alone does not reset it. Use a unique agent ID for
 each project and fresh context, and keep that ID stable while that context
 continues. Composition records emission before the harness consumes the text;
 the ledger is not an acknowledgment that the model read or used it.
+Overlapping compositions for the same recipient can still emit duplicates, but
+an older completion cannot rewind the stored event watermark.
 
 **Live agents** are marked active and have checked in within the last
 15 minutes. Epoch and legacy ISO check-ins are ranked together; invalid

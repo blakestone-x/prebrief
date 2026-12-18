@@ -115,6 +115,8 @@ def _mark(store, agent, refs, wm):
     now = time.time()
     for ref in sorted(set(refs)):
         try:
+            # An older composition may finish after a newer one. Keep the
+            # event cursor monotone at the database, without locking renders.
             store.sql(
                 "INSERT INTO delivery "
                 "(agent_id, item_ref, watermark, delivered_at, state) "
@@ -123,7 +125,9 @@ def _mark(store, agent, refs, wm):
                 "watermark=excluded.watermark, "
                 "delivered_at=excluded.delivered_at, "
                 "state=CASE WHEN delivery.used_at IS NOT NULL THEN 'used' "
-                "ELSE 'emitted' END",
+                "ELSE 'emitted' END "
+                "WHERE excluded.item_ref != 'wm' "
+                "OR excluded.watermark >= COALESCE(delivery.watermark,0)",
                 (agent, ref, int(wm), now))
             got = store.sql(
                 "SELECT 1 FROM delivery WHERE agent_id=? AND item_ref=?",
