@@ -68,6 +68,8 @@ import sqlite3
 import sys
 import time
 
+from .store import epoch_seconds
+
 # Projection tables, in the order rebuild() wipes them.
 PROJECTION_TABLES = ("plan_node", "decision", "awareness")
 
@@ -118,8 +120,9 @@ class _Ctx:
     actually exist, so the projector works against an old or new database.
     """
 
-    def __init__(self, store):
+    def __init__(self, store, *, preserve_newer_presence=True):
         self.store = store
+        self.preserve_newer_presence = preserve_newer_presence
         self._cols = {}
         self.claims = None
         self.counts = {"events": 0, "plan_node": 0, "decision": 0,
@@ -441,6 +444,18 @@ def _fold_claim_assert(ctx, eid, ts, kind, actor, payload, project):
 
 
 def _fold_session(ctx, eid, ts, kind, actor, payload, project):
+    if ctx.preserve_newer_presence and {"agent_id", "updated_at"} <= ctx.cols("awareness"):
+        current = epoch_seconds("updated_at")
+        incoming = epoch_seconds("?1")
+        # A delayed event must not rewind a more recent live check-in.
+        # Compare inside the event transaction; an invalid/future cached
+        # timestamp is not evidence that the existing row should win.
+        if ctx.write(f"SELECT 1 FROM awareness WHERE agent_id=?2 "
+                     f"AND {current} > {incoming} AND {current} <= ?3",
+                     (ts, actor, time.time())):
+            ctx.counts["skipped"] += 1
+            return
+
     active = kind == "session.start"
     row = {
         "agent_id": actor,
@@ -479,7 +494,7 @@ _HANDLERS = {
 
 # --------------------------------------------------------------- public API
 
-def project_events(store, upto=None):
+def project_events(store, upto=None, *, _preserve_newer_presence=True):
     """Fold every unprojected event into the projection tables.
 
     Reads `events` with id > the stored cursor (and <= `upto` when given) in id
@@ -501,7 +516,7 @@ def project_events(store, upto=None):
     On failure the caller receives committed counts, an incremented 'errors'
     counter and an 'error' message rather than an exception.
     """
-    ctx = _Ctx(store)
+    ctx = _Ctx(store, preserve_newer_presence=_preserve_newer_presence)
     try:
         # A failed cursor read is not permission to start over, and a
         # failed scan is not an empty queue. Use the strict path for both.
@@ -633,7 +648,7 @@ def rebuild(store):
                 ctx.write(f"DELETE FROM sqlite_sequence WHERE name IN ({marks})",
                           tuple(tables))
             ctx.write(_CURSOR_SQL, (0, time.time()))
-        return project_events(store)
+        return project_events(store, _preserve_newer_presence=False)
     except Exception as e:
         print(f"prebrief projector rebuild err: {e}", file=sys.stderr)
         return {"events": 0, "plan_node": 0, "decision": 0, "claim": 0,

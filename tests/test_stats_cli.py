@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from prebrief import Store, cli, compose, make_decision, project_events
-from prebrief.client import register, tools, traverse
+from prebrief.client import end, heartbeat, register, tools, traverse
 
 
 class StatsCLI(unittest.TestCase):
@@ -208,6 +208,55 @@ class StatsCLI(unittest.TestCase):
         # 2027-01-15 08:00 UTC. Both offset stamps are inside the window.
         with patch.object(time, "time", return_value=1800000000):
             self.assertEqual(self.stats()["last_24h"]["tool_events"], 3)
+
+    def test_delayed_projection_preserves_newer_heartbeat_until_a_new_session_end(self):
+        def run(cmd, db, *args):
+            result = subprocess.run(
+                [sys.executable, "-m", "prebrief", cmd, "--db", str(db), *args],
+                cwd=Path(__file__).resolve().parents[1], encoding="utf-8",
+                capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        for stamp_kind in ("epoch", "legacy"):
+            with self.subTest(stamp_kind=stamp_kind):
+                db = self.root / f"{stamp_kind}.db"
+                with contextlib.closing(Store(str(db))) as store:
+                    register(store, "reviewer", "s", "reviewer", "check glaze", "demo")
+                    end(store, "reviewer", "s", "demo")
+                    old = time.time() - 3600
+                    if stamp_kind == "legacy":
+                        old = datetime.fromtimestamp(old, timezone.utc).isoformat()
+                    store.execute_strict("UPDATE events SET ts=?", (old,))
+                    heartbeat(store, "reviewer", ["glaze.txt"], project="demo")
+                    before = store.execute_strict(
+                        "SELECT task_head, files_hot, status, updated_at, project FROM awareness")
+                    self.assertEqual(before[0][:3], ("check glaze", '["glaze.txt"]', "active"))
+                    self.assertEqual(json.loads(run("stats", db))["current"]["live_agents"], 1)
+
+                    folded = run("project", db)
+                    self.assertIn("events=2", folded)
+                    self.assertIn("last_event_id=2", folded)
+                    self.assertEqual(json.loads(run("stats", db))["current"]["live_agents"], 1)
+                    self.assertEqual(store.execute_strict(
+                        "SELECT task_head, files_hot, status, updated_at, project FROM awareness"), before)
+                    self.assertIn("reviewer [reviewer/active] check glaze",
+                                  run("brief", db, "--project", "demo"))
+
+                    rebuilt = self.root / f"rebuild-{stamp_kind}.db"
+                    run("backup", db, str(rebuilt))
+                    self.assertIn("events=2", run("rebuild", rebuilt))
+                    self.assertEqual(json.loads(run("stats", rebuilt))["current"]["live_agents"], 0)
+                    with contextlib.closing(sqlite3.connect(rebuilt)) as restored:
+                        self.assertEqual(restored.execute("SELECT status, files_hot FROM awareness").fetchall(),
+                                         [("idle", "[]")])
+
+                    newer = store.event("session.end", "reviewer", "s", {"note": "new end"}, project="demo")
+                    self.assertGreater(newer, 2)
+                    self.assertIn(f"last_event_id={newer}", run("project", db))
+                    self.assertEqual(json.loads(run("stats", db))["current"]["live_agents"], 0)
+                    self.assertEqual(store.execute_strict("SELECT status FROM awareness"), [("idle",)])
 
     def test_live_agents_filter_and_rank_mixed_heartbeats(self):
         from prebrief.brief import full_brief

@@ -16,7 +16,7 @@ operator-level callers (`prebrief brief`).
 from contextlib import contextmanager
 import time
 
-from .store import iso_julian_day, norm_project, scope_clause, timestamp_in_window
+from .store import epoch_seconds, norm_project, scope_clause, timestamp_in_window
 
 BUDGET_CHARS = 5200   # ~1,300 tokens hard ceiling for the full brief
 
@@ -80,17 +80,7 @@ def origin_tag(row_project, row_origin, project):
         return "[from project:?] "
 
 
-# SQLite sorts text above every number (including a numeric cutoff).
-# Compare and rank in epoch seconds. Round only the Julian conversion
-# to SQLite's millisecond date precision, preserving native epoch values.
-_HEARTBEAT = f"""CASE
-    WHEN typeof(updated_at) IN ('integer','real') THEN updated_at
-    WHEN updated_at LIKE '____-__-__%' THEN
-        round(({iso_julian_day("updated_at")} - 2440587.5) * 86400, 3)
-    WHEN json_valid(updated_at) THEN
-        CASE WHEN json_type(updated_at) IN ('integer','real')
-             THEN CAST(updated_at AS REAL) END
-    END"""
+_HEARTBEAT = epoch_seconds("updated_at")
 
 
 def live_agent_filter(project=None, *, now=None):

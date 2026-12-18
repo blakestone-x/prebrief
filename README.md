@@ -258,7 +258,10 @@ cursor or scan the log, or if a write halts the fold. Both `doctor` and
 name an existing event, even below the log head. A gap between event IDs
 is fine; a cursor inside that gap is not. Back up the store and verify the
 log against a known good copy before rebuilding: a rebuild
-discards direct edits to projections. A successful run with
+discards direct edits to projections and does not retain live heartbeats.
+Incremental projection leaves a newer live presence row in place when it folds
+a delayed session event; that older event still advances the projector cursor.
+A successful run with
 `events=0` means this invocation did not need to fold any events in the
 requested range. If another projector advances the cursor during a run,
 `project` rereads its position rather than reapplying a stale batch.

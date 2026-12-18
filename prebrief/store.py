@@ -204,6 +204,19 @@ def iso_julian_day(col):
                    ELSE julianday({col}, 'utc') END"""
 
 
+def epoch_seconds(col):
+    """Normalize a numeric or legacy ISO timestamp for ordering."""
+    # Round only the Julian conversion to SQLite's millisecond precision.
+    return f"""CASE
+        WHEN typeof({col}) IN ('integer','real') THEN {col}
+        WHEN {col} LIKE '____-__-__%' THEN
+            round(({iso_julian_day(col)} - 2440587.5) * 86400, 3)
+        WHEN json_valid({col}) THEN
+            CASE WHEN json_type({col}) IN ('integer','real')
+                 THEN CAST({col} AS REAL) END
+        END"""
+
+
 def timestamp_in_window(col):
     """SQLite predicate with ?1 (exclusive start) and ?2 (inclusive end).
 
