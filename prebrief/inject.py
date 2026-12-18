@@ -155,8 +155,7 @@ def _inline_build(store, task, project=None):
     try:
         goals = store.sql(
             "SELECT id, title, COALESCE(project,'default'), COALESCE(origin,'') "
-            "FROM plan_node WHERE kind='goal' "
-            f"AND status NOT IN ('done','abandoned') AND {scoped}", sp)
+            f"FROM plan_node WHERE {FB.active_build_filter()} AND {scoped}", sp)
         for gid, title, gproj, gorigin in goals:
             t = str(title or "").lower()
             if not any(w in t or t in w for w in words):
@@ -302,7 +301,7 @@ def _first_contact(store, agent_id, task, project, scoped, sp, wm_now, *, previe
         return payload
     refs = ["manual", "wm"]
     for r in store.sql(
-            f"SELECT id FROM plan_node WHERE kind='goal' AND {scoped}", sp):
+            f"SELECT id FROM plan_node WHERE {FB.active_build_filter()} AND {scoped}", sp):
         ref = f"build:{r[0]}"
         if _present(ref, payload):
             refs.append(ref)
@@ -336,10 +335,11 @@ def _candidates(store, led, scoped, sp, project):
                 f"{FB.origin_tag(r[4], r[5], project)}"
                 f"NEW DECISION d{r[0]} [{r[1]}] {r[2]} (binds: {r[3]})"),
                 False))
-    # builds this agent has never been told (own + shared only)
+    # Active builds not yet sent (own + shared). Completions still arrive
+    # through post-watermark events, not as newly active build cards.
     for r in store.sql(
             "SELECT id, title, status, COALESCE(project,'default'), "
-            f"COALESCE(origin,'') FROM plan_node WHERE kind='goal' AND {scoped}"
+            f"COALESCE(origin,'') FROM plan_node WHERE {FB.active_build_filter()} AND {scoped}"
             " ORDER BY id", sp):
         ref = f"build:{r[0]}"
         if ref not in led:

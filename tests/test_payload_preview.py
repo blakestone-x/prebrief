@@ -5,10 +5,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from prebrief import Store, compose, make_decision, project_events
+from prebrief import Store, compose, make_decision, open_plan, project_events, set_plan_status
 
 
 class PayloadPreview(unittest.TestCase):
@@ -109,6 +110,56 @@ class PayloadPreview(unittest.TestCase):
                 self.assertFalse(other.exists())
             finally:
                 store.close()
+
+    def test_returning_payload_announces_active_goals_without_reviving_closed_goals(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(Store(str(Path(tmp) / "fleet.db"))) as store:
+            db = Path(tmp) / "fleet.db"
+
+            def payload(*flags):
+                result = subprocess.run(
+                    [sys.executable, "-m", "prebrief", "payload", "reviewer", "s",
+                     "--db", str(db), "--project", "demo", *flags],
+                    cwd=Path(__file__).resolve().parents[1],
+                    capture_output=True, encoding="utf-8", timeout=10,
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                return result.stdout
+
+            def ledger():
+                return dict(store.execute_strict(
+                    "SELECT item_ref, watermark FROM delivery WHERE agent_id='reviewer'"))
+
+            closed = open_plan(store, "lead", "s", "Closed glaze pilot", project="demo")
+            set_plan_status(store, "lead", "s", closed, "done", project="demo")
+            abandoned = open_plan(store, "lead", "s", "Abandoned clay supplier",
+                                  status="abandoned", project="demo")
+            initial = open_plan(store, "lead", "s", "Prepare kiln", project="demo")
+            project_events(store)
+            first = payload()
+            self.assertIn(f'build:{initial} "Prepare kiln"', first)
+            before = ledger()
+            self.assertIn(f"build:{initial}", before)
+
+            completion = set_plan_status(store, "lead", "s", initial, "done", project="demo")
+            active = open_plan(store, "lead", "s", "Check kiln sensor", status="blocked", project="demo")
+            shared = open_plan(store, "lead", "s", "Shared firing guide", project="neighbors", shared=1)
+            project_events(store)
+            preview = payload("--preview")
+            self.assertIn(f'e{completion} plan.done', preview)
+            self.assertIn(f'NEW BUILD build:{active} "Check kiln sensor" [blocked]', preview)
+            self.assertIn(f'[from project:neighbors] NEW BUILD build:{shared}', preview)
+            self.assertNotIn("Closed glaze pilot", preview)
+            self.assertNotIn("Abandoned clay supplier", preview)
+            self.assertEqual(ledger(), before)
+            self.assertEqual(payload(), preview)
+            refs = ledger().keys()
+            self.assertIn(f"build:{active}", refs)
+            self.assertIn(f"build:{shared}", refs)
+            self.assertNotIn(f"build:{closed}", refs)
+            self.assertNotIn(f"build:{abandoned}", refs)
+            self.assertIn("fleet unchanged", payload("--preview"))
 
     def test_oversized_preview_never_asks_a_curator(self):
         store = Store(":memory:")

@@ -102,6 +102,12 @@ def live_agent_filter(project=None, *, now=None):
             (now - 15 * 60, now) + params)
 
 
+def active_build_filter(prefix=""):
+    """One definition for active goals across briefs and returning payloads."""
+    qualifier = f"{prefix}." if prefix else ""
+    return f"{qualifier}kind='goal' AND {qualifier}status NOT IN ('done','abandoned')"
+
+
 def _overflow(rows):
     """The last column is the scoped total before LIMIT."""
     if rows and rows[0][-1] > len(rows):
@@ -161,8 +167,7 @@ def _full_brief_body(store, project, *, strict=False):
             "SUM(CASE WHEN c.status='blocked' THEN 1 ELSE 0 END), "
             "COALESCE(n.project,'default'), COALESCE(n.origin,''), COUNT(*) OVER () "
             "FROM plan_node n LEFT JOIN plan_node c ON c.root_id = n.id "
-            "WHERE n.kind='goal' AND n.status NOT IN ('done','abandoned') "
-            f"AND {nscoped} "
+            f"WHERE {active_build_filter('n')} AND {nscoped} "
             "GROUP BY n.id, n.title ORDER BY n.id DESC LIMIT 5", nsp)
         count = _overflow(builds)
         out.append(f"\n-- ACTIVE BUILDS ({count}) --" if count else "\n-- ACTIVE BUILDS --")
