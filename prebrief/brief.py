@@ -108,9 +108,8 @@ def _overflow(rows):
     return ""
 
 
-def full_brief(store, project=None):
-    """Render the full fleet brief. Returns (text, watermark). Fails open:
-    any section that errors is simply absent."""
+def _full_brief_body(store, project):
+    """Render the data sections. A section that errors is simply absent."""
     out = []
     wm = 0
     proj = None if project is None else norm_project(project)
@@ -212,9 +211,34 @@ def full_brief(store, project=None):
         out.append("\n-- FLEET ATTENTION (most-asked, 24h) --")
         out.extend(att)
 
-    out.append(_manual(proj))
-    text = "\n".join(out)
-    return text[:BUDGET_CHARS], wm
+    return "\n".join(out), wm
+
+
+def _bounded_first_contact(store, project, budget, inline=""):
+    """Fit data and the complete manual, returning (text, watermark, has_manual)."""
+    body, wm = _full_brief_body(store, project)
+    manual = "\n" + _manual(project)
+    complete = body + manual + inline
+    if len(complete) <= budget:
+        return complete, wm, True
+
+    # Keep the under-budget ordering unchanged. When space runs out, reserve
+    # the manual first and drop whole data lines before it instead of cutting it.
+    suffix = manual if len(manual) <= budget else ""
+    note = "  (truncated at budget)"
+    room = budget - len(suffix) - len(note)
+    if room < 0:
+        return suffix, wm, bool(suffix)
+    # Keep only complete physical lines; the next newline precedes the notice.
+    prefix = (body + inline)[:room].rpartition("\n")[0]
+    fitted = (prefix + "\n" if prefix else "") + note + suffix
+    return fitted, wm, bool(suffix)
+
+
+def full_brief(store, project=None):
+    """Render the full fleet brief, within its character budget."""
+    text, wm, _ = _bounded_first_contact(store, project, BUDGET_CHARS)
+    return text, wm
 
 
 def delta_brief(store, since, project=None):

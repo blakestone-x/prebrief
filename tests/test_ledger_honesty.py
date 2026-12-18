@@ -107,6 +107,21 @@ class LedgerHonesty(unittest.TestCase):
         self.assertLess(len(p), 1200)
         self.assert_ledger_matches_text("a2", p)
 
+    def test_first_contact_retries_when_even_the_complete_guide_cannot_fit(self):
+        default_budget = INJ.BUDGET
+        INJ.BUDGET = len(INJ.TRUST_HEADER) + len(INJ.TRUST_FOOTER) + 120
+        short = compose(self.s, "short", "sess", project="alpha")
+        self.assertNotIn("-- HOW TO GO DEEPER", short)
+        self.assertTrue(short.endswith(INJ.TRUST_FOOTER))
+        self.assertLessEqual(len(short), INJ.BUDGET)
+        self.assertEqual(self.s.sql("SELECT item_ref FROM delivery WHERE agent_id='short'"), [])
+
+        INJ.BUDGET = default_budget
+        retry = compose(self.s, "short", "sess", project="alpha")
+        self.assertIn("raw inspection requires project/shared predicates.", retry)
+        self.assertIn(("manual",), self.s.sql(
+            "SELECT item_ref FROM delivery WHERE agent_id='short'"))
+
     def test_delta_budget_truncation_is_not_recorded_as_delivered(self):
         compose(self.s, "a3", "sess", project="alpha")     # first contact
         before = marked_refs(self.s, "a3")

@@ -12,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from prebrief import Store, make_decision, open_plan, project_events, set_plan_status
-from prebrief.client import traverse
+from prebrief.brief import BUDGET_CHARS
+from prebrief.client import register, traverse
+from prebrief.inject import BUDGET, TRUST_FOOTER
 
 
 class BriefCLI(unittest.TestCase):
@@ -45,6 +47,55 @@ class BriefCLI(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(self.default.parent.exists())
         self.assertEqual(legacy.read_bytes(), before)
+
+    def test_first_contact_keeps_complete_guidance_in_a_busy_fleet(self):
+        db = self.root / "busy.db"
+        with closing(Store(str(db))) as store:
+            for n in range(8):
+                register(store, f"worker-{n}-" + "w" * 500, "s", "builder",
+                         "synthetic pottery review", "demo")
+            for n in range(5):
+                open_plan(store, "lead", "s", f"Firing plan {n} " + "g" * 250, project="demo")
+            make_decision(store, "lead", "s", "internal", "other-project-marker", project="other")
+            project_events(store)
+
+        brief = self.brief("--db", str(db), "--project", "demo")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.assertLessEqual(len(brief.stdout.rstrip("\n")), BUDGET_CHARS)
+        self.assertIn("-- HOW TO GO DEEPER (project-scoped APIs) --", brief.stdout)
+        self.assertIn("raw inspection requires project/shared predicates.", brief.stdout)
+        self.assertIn("(truncated at budget)", brief.stdout)
+
+        before = db.read_bytes()
+        args = [sys.executable, "-m", "prebrief", "payload", "new-reviewer", "s",
+                "--db", str(db), "--project", "demo"]
+        for flags in (["--preview"], []):
+            payload = subprocess.run(
+                args + flags, cwd=Path(__file__).resolve().parents[1],
+                capture_output=True, encoding="utf-8", timeout=10,
+            )
+            self.assertEqual(payload.returncode, 0, payload.stderr)
+            body = payload.stdout.rstrip("\n")
+            self.assertLessEqual(len(body), BUDGET)
+            self.assertIn("raw inspection requires project/shared predicates.", body)
+            self.assertIn("(truncated at budget)", body)
+            self.assertNotIn("other-project-marker", body)
+            self.assertTrue(body.endswith(TRUST_FOOTER))
+            if flags:
+                self.assertEqual(db.read_bytes(), before)
+        with closing(sqlite3.connect(db)) as conn:
+            refs = conn.execute("SELECT item_ref FROM delivery WHERE agent_id='new-reviewer'").fetchall()
+        self.assertIn(("manual",), refs)
+        # Five capped build lines fit the deterministic delta, without curation.
+        next_turn = subprocess.run(
+            args, cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(next_turn.returncode, 0, next_turn.stderr)
+        self.assertIn("NEW BUILD", next_turn.stdout)
+        self.assertNotIn("-- HOW TO GO DEEPER", next_turn.stdout)
+        self.assertNotIn("other-project-marker", next_turn.stdout)
+
 
     def test_risk_surface_uses_recent_scoped_tool_and_path_events(self):
         db = self.root / "risk.db"

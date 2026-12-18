@@ -197,7 +197,10 @@ five of each by ID. If more qualify, the heading shows the total in scope.
 For example, `ACTIVE BUILDS (5 of 9)` means four older goals were omitted.
 Active build rows count child steps by status: `open` (not yet claimed),
 `done`, `claimed`, and `blocked`.
-Project totals include explicitly shared rows from other projects.
+Project totals include explicitly shared rows from other projects. On a busy
+fleet, the brief marks omitted lines and keeps its complete traversal guide
+within the character budget. First contact remains retryable if its budget
+cannot fit that guide.
 
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if

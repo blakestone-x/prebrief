@@ -293,12 +293,12 @@ def _first_contact(store, agent_id, task, project, scoped, sp, wm_now, *, previe
     Whatever did not render is left undelivered and arrives as a NEW BUILD /
     NEW DECISION line in a later delta.
     """
-    text, _ = FB.full_brief(store, project=project)
     inline = _inline_build(store, task, project=project)
-    if inline:
-        text += inline
+    text, _, has_manual = FB._bounded_first_contact(
+        store, project, BUDGET - _ENVELOPE, inline)
     payload = _wrap(text, BUDGET)          # finalize FIRST, then check presence
-    if preview:
+    if preview or not has_manual:
+        # Keep first contact retryable if the complete guide could not fit.
         return payload
     refs = ["manual", "wm"]
     for r in store.sql(
