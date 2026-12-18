@@ -186,19 +186,22 @@ def full_brief(store, project=None):
 
     # -- risk surface: what bites people lately ----------------------------
     try:
-        out.append("\n-- RISK SURFACE --")
+        now = time.time()
+        recent = timestamp_in_window("ts")
+        params = (now - 86400, now) + op
+        out.append("\n-- RISK SURFACE (24h) --")
         for r in store.sql(
                 "SELECT tool, COUNT(*) n, "
                 "ROUND(1.0*SUM(is_error)/COUNT(*),3) err "
-                f"FROM tool_events WHERE {own} GROUP BY tool "
-                "HAVING n >= 20 AND err > 0 ORDER BY err DESC LIMIT 3", op):
+                f"FROM tool_events WHERE {recent} AND {own} GROUP BY tool "
+                "HAVING n >= 20 AND err > 0 ORDER BY err DESC LIMIT 3", params):
             out.append(f"  tool {r[0]}: err {r[2]} over n={r[1]}")
         for r in store.sql(
                 "SELECT path, ROUND(1.0*SUM(is_error)/COUNT(*),3) err, "
                 "COUNT(*) touches FROM tool_events WHERE path IS NOT NULL "
-                f"AND {own} "
+                f"AND {recent} AND {own} "
                 "GROUP BY path HAVING touches >= 10 AND err > 0 "
-                "ORDER BY err DESC LIMIT 3", op):
+                "ORDER BY err DESC LIMIT 3", params):
             out.append(f"  path {str(r[0])[:70]}: err {r[1]} over {r[2]} touches")
     except Exception:
         pass

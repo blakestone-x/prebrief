@@ -298,7 +298,9 @@ store intentionally. Individual brief sections remain best-effort; use
 The brief’s 24-hour attention section excludes future and invalid timestamps
 and uses the same time window as `prebrief stats`, including legacy ISO dates.
 It ranks up to the 200 most recently recorded questions in scope, ignoring
-non-question observations before applying that cap.
+non-question observations before applying that cap. The 24-hour risk section
+also excludes older, future, and invalid tool-event timestamps. Error rates
+need at least 20 calls per tool or 10 touches per path within that window.
 
 The default store is `~/.prebrief/prebrief.db`. Set `PREBRIEF_DB` to use
 another path. `prebrief doctor --db /path/to/scratch.db` selects a specific

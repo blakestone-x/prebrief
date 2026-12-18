@@ -46,6 +46,37 @@ class BriefCLI(unittest.TestCase):
         self.assertFalse(self.default.parent.exists())
         self.assertEqual(legacy.read_bytes(), before)
 
+    def test_risk_surface_uses_recent_scoped_tool_and_path_events(self):
+        db = self.root / "risk.db"
+        now = time.time()
+        recent_iso = (datetime.fromtimestamp(now, timezone.utc) - timedelta(hours=1)).isoformat()
+        with closing(Store(str(db))) as store:
+            def insert_tool(tool, project, stamps, error_count):
+                for n, stamp in enumerate(stamps):
+                    store.execute_strict(
+                        "INSERT INTO tool_events(tool,path,is_error,ts,project) VALUES(?,?,?,?,?)",
+                        (tool, f"notes/{tool}.txt", n < error_count, stamp, project),
+                    )
+
+            insert_tool("legacy", "demo", [now - 90000] * 25, 25)
+            insert_tool("future", "demo", [now + 3600] * 25, 25)
+            insert_tool("wrong-clock", "demo", ["invalid"] * 25, 25)
+            insert_tool("out-of-scope", "other", [now - 60] * 25, 25)
+            insert_tool("recent", "demo", [now - 60] * 11 + [recent_iso] * 9, 2)
+            insert_tool("recent", "demo", [now - 90000, now + 3600, "invalid"], 3)
+            insert_tool("small-sample", "demo", [now - 60] * 9, 9)
+
+        snapshot = db.read_bytes()
+        result = self.brief("--db", str(db), "--project", "demo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-- RISK SURFACE (24h) --", result.stdout)
+        self.assertIn("tool recent: err 0.1 over n=20", result.stdout)
+        self.assertIn("path notes/recent.txt: err 0.1 over 20 touches", result.stdout)
+        for name in ("legacy", "future", "wrong-clock", "out-of-scope", "small-sample"):
+            self.assertNotIn(f"tool {name}:", result.stdout)
+            self.assertNotIn(f"path notes/{name}.txt:", result.stdout)
+        self.assertEqual(db.read_bytes(), snapshot)
+
     def test_attention_cap_ignores_ordinary_and_blank_observations(self):
         db = self.root / "questions.db"
         with closing(Store(str(db))) as store:
