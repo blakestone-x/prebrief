@@ -162,6 +162,15 @@ reading stats or writing the report fails, the previous report stays
 intact. If only the observation fails, the new report is still available
 at the printed path.
 
+Add `--snapshot-info` to `prebrief stats` to include a `snapshot` object
+with `sampled_at_utc`, `projector_cursor` (zero before projection), and the
+number of actual `pending_events` in the same SQLite read snapshot. If events
+are pending, projection-backed totals such as standing decisions can lag the
+log. This flag does not project events or reconstruct old counts; the sample
+time is when the report ran, not when a database backup was taken. An invalid
+cursor fails the enriched report rather than reporting zero pending. Default
+`stats` output is unchanged.
+
 **Optional Lane Manager handoff.** [This example](examples/suite_status.py)
 puts the saved restore plan beside Prebrief's live-agent count. From this
 checkout, with Lane Manager's `lm` already available and a Prebrief backup

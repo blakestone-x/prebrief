@@ -4,9 +4,12 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -56,6 +59,89 @@ class StatsCLI(unittest.TestCase):
             "current": {"standing_decisions": 0, "live_agents": 1},
         })
         self.assertEqual(store.execute_strict("PRAGMA data_version"), before)
+
+    def test_snapshot_info_reports_real_pending_events_and_preserves_default_json(self):
+        store = Store(str(self.db))
+        self.addCleanup(store.close)
+
+        def count_cli(db, *flags):
+            return subprocess.run(
+                [sys.executable, "-m", "prebrief", "stats", "--db", str(db), *flags],
+                cwd=Path(__file__).resolve().parents[1], encoding="utf-8",
+                capture_output=True, timeout=10,
+            )
+
+        first = make_decision(store, "demo", "s", "synthetic-title", "synthetic-choice")
+        self.assertEqual(make_decision(store, "demo", "s", "synthetic-title", "synthetic-choice"), first)
+        second = make_decision(store, "demo", "s", "another-title", "another-choice")
+        self.assertGreater(second, first + 1)  # dedup consumes an ID without adding a row
+        self.assertEqual(project_events(store, upto=first)["last_event_id"], first)
+        snapshot = self.root / "scratch-copy.db"
+        # The actual backup command materializes committed WAL state without sidecars.
+        backup = subprocess.run(
+            [sys.executable, "-m", "prebrief", "backup", str(snapshot), "--db", str(self.db)],
+            cwd=Path(__file__).resolve().parents[1], encoding="utf-8",
+            capture_output=True, timeout=10,
+        )
+        self.assertEqual(backup.returncode, 0, backup.stderr)
+        before = snapshot.read_bytes()
+        plain = count_cli(snapshot)
+        enriched = count_cli(snapshot, "--snapshot-info")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertEqual(enriched.returncode, 0, enriched.stderr)
+        self.assertNotIn("synthetic-", enriched.stdout)
+        report = json.loads(enriched.stdout)
+        info = report.pop("snapshot")
+        self.assertEqual(report, json.loads(plain.stdout))
+        self.assertEqual(report["current"]["standing_decisions"], 1)
+        self.assertEqual(info["projector_cursor"], first)
+        self.assertEqual(info["pending_events"], 1)
+        reported = datetime.fromisoformat(info["sampled_at_utc"].replace("Z", "+00:00"))
+        self.assertEqual(reported.tzinfo, timezone.utc)
+        self.assertLess(abs(time.time() - reported.timestamp()), 60)
+        self.assertEqual(snapshot.read_bytes(), before)
+        self.assertFalse(list(self.root.glob("scratch-copy.db-*")))
+
+        self.assertEqual(project_events(store)["last_event_id"], second)
+        after = count_cli(self.db, "--snapshot-info")
+        self.assertEqual(after.returncode, 0, after.stderr)
+        projected = json.loads(after.stdout)
+        self.assertEqual(projected["snapshot"]["pending_events"], 0)
+        self.assertEqual(projected["snapshot"]["projector_cursor"], second)
+        self.assertEqual(projected["current"]["standing_decisions"], 2)
+
+    def test_snapshot_counts_and_cursor_are_pinned_across_a_concurrent_projection(self):
+        writer = Store(str(self.db))
+        self.addCleanup(writer.close)
+        event = make_decision(writer, "demo", "s", "example", "choice")
+        inspect = cli._stats_snapshot_info
+
+        def project_then_inspect(reader, now):
+            self.assertEqual(project_events(writer)["last_event_id"], event)
+            return inspect(reader, now)
+
+        with patch.object(cli, "_stats_snapshot_info", side_effect=project_then_inspect):
+            sampled = self.stats("--snapshot-info")
+        self.assertEqual(sampled["current"]["standing_decisions"], 0)
+        self.assertEqual(sampled["snapshot"]["projector_cursor"], 0)
+        self.assertEqual(sampled["snapshot"]["pending_events"], 1)
+        later = self.stats("--snapshot-info")
+        self.assertEqual(later["current"]["standing_decisions"], 1)
+        self.assertEqual(later["snapshot"]["projector_cursor"], event)
+        self.assertEqual(later["snapshot"]["pending_events"], 0)
+
+    def test_snapshot_info_refuses_to_call_an_invalid_cursor_current(self):
+        store = Store(str(self.db))
+        self.addCleanup(store.close)
+        first = make_decision(store, "demo", "s", "first", "decision")
+        make_decision(store, "demo", "s", "first", "decision")
+        second = make_decision(store, "demo", "s", "second", "decision")
+        self.assertGreater(second, first + 1)
+        project_events(store)
+        for cursor in (first + 1, second + 1, "malformed"):
+            with self.subTest(cursor=cursor):
+                store.execute_strict("UPDATE projector_state SET last_event_id=?", (cursor,))
+                self.stats("--snapshot-info", expected=1)
 
     def test_only_content_counts_toward_deliveries_and_recipients(self):
         store = Store(str(self.db))

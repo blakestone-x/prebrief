@@ -8,7 +8,7 @@ Subcommands:
                                            never clobbers, backup kept)
   brief   [--db PATH] [--project NAME]     inspect an existing fleet store
   payload <agent> <session> [--preview]    print or preview the injection
-  stats   [--db PATH]                      offline fleet counts as JSON
+  stats   [--db PATH] [--snapshot-info]    offline fleet counts as JSON
   assess                                   24h stats + optional local-model
                                            verdict -> report + observation event
   project [--db PATH] [--upto ID]          fold pending events into projections
@@ -292,13 +292,13 @@ def cmd_rebuild(args):
 
 # ------------------------------------------------------------------- assess
 
-def _assess_stats(store, *, counts_only=False):
+def _assess_stats(store, *, counts_only=False, now=None):
     """Last-24h activity. Never publish an empty report on a failed read."""
     from prebrief.brief import live_agent_filter
     from prebrief.store import timestamp_in_window
 
     query = store.execute_strict
-    now = time.time()
+    now = time.time() if now is None else now
     window = (now - 86400, now)
     recent = timestamp_in_window("ts")
     s = {}
@@ -341,6 +341,26 @@ def _assess_stats(store, *, counts_only=False):
     return s
 
 
+def _stats_snapshot_info(store, now):
+    """Report progress without creating state or inferring counts from ID gaps."""
+    from datetime import datetime, timezone
+    from prebrief.projector import _cursor_in_gap, _cursor_value
+
+    query = store.execute_strict
+    head = query("SELECT COALESCE(MAX(id),0) FROM events")[0][0]
+    has_state = query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projector_state'")
+    cursor = _cursor_value(query(
+        "SELECT last_event_id FROM projector_state WHERE id=1")) if has_state else 0
+    if cursor > head or _cursor_in_gap(query, cursor, head):
+        raise ValueError("projector cursor does not match the event log; run prebrief doctor")
+    pending = query("SELECT COUNT(*) FROM events WHERE id > ?", (cursor,))[0][0]
+    return {
+        "sampled_at_utc": datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"),
+        "projector_cursor": cursor,
+        "pending_events": pending,
+    }
+
+
 def cmd_stats(args):
     """Fleet totals only; never emit question text or invoke the assessor."""
     from prebrief.store import Store, missing_columns
@@ -348,12 +368,15 @@ def cmd_stats(args):
     try:
         if missing_columns(store):
             raise RuntimeError("incomplete store schema; run prebrief doctor")
-        day = _assess_stats(store, counts_only=True)
+        now = time.time()
+        day = _assess_stats(store, counts_only=True, now=now)
+        # Store pins a read transaction. Metadata and counts share that snapshot.
+        snapshot = _stats_snapshot_info(store, now) if args.snapshot_info else None
     finally:
         store.close()
     deliveries, recipients = day["deliveries"][0]
     errors, calls = day["tool_errors"][0]
-    print(json.dumps({
+    report = {
         "last_24h": {
             "sessions_started": day["sessions_started"][0][0],
             "deliveries": deliveries,
@@ -366,7 +389,10 @@ def cmd_stats(args):
             "standing_decisions": day["open_decisions"][0][0],
             "live_agents": day["live_agents"][0][0],
         },
-    }))
+    }
+    if snapshot is not None:
+        report["snapshot"] = snapshot
+    print(json.dumps(report))
 
 
 def _assess_local(day, url="http://127.0.0.1:11434"):
@@ -515,6 +541,8 @@ def main(argv=None):
                        description="Last 24h and current counts across all projects. "
                                    "No model, report, or event writes.")
     p.add_argument("--db", default=None, help="existing store path override")
+    p.add_argument("--snapshot-info", action="store_true",
+                   help="include the UTC sample time, projection cursor and pending event count")
     p.set_defaults(fn=cmd_stats)
 
     p = sub.add_parser("assess",
