@@ -153,18 +153,30 @@ def run(store):
     except Exception as e:
         out.append(_check("ledger.referents", ERROR, f"uncheckable: {e}"))
 
-    # 4. delivery effectiveness — is injected context actually being acted on?
+    # 4. delivery effectiveness — count only ref kinds the matcher handles.
+    # Snapshot deliveries, such as attention, are real but have no usage matcher.
     try:
-        r = store.execute_strict("SELECT SUM(used_at IS NOT NULL), COUNT(*) FROM delivery "
-                                 "WHERE item_ref NOT IN ('manual','wm')")
-        used, total = (r[0][0] or 0, r[0][1] or 0) if r else (0, 0)
-        rate = (used / total) if total else None
+        from .inject import _USAGE_REF_KINDS
+        placeholders = ",".join("?" for _ in _USAGE_REF_KINDS)
+        total, eligible, matched = store.execute_strict(f"""
+            WITH items AS (
+                SELECT used_at, substr(item_ref,1,instr(item_ref,':')-1)
+                    IN ({placeholders}) AS eligible
+                FROM delivery
+                WHERE item_ref NOT IN ('manual','wm')
+            )
+            SELECT count(*), count(CASE WHEN eligible THEN 1 END),
+                count(CASE WHEN eligible AND used_at IS NOT NULL THEN 1 END)
+            FROM items
+        """, _USAGE_REF_KINDS)[0]
+        rate = (matched / eligible) if eligible else None
         st = OK if (rate is None or rate >= 0.15) else WARN
+        detail = (f"{matched}/{eligible} eligible items matched activity ({rate:.0%})"
+                  if rate is not None else "no eligible deliveries")
         out.append(_check(
             "delivery.effectiveness", st,
-            f"{used}/{total} delivered items acted on"
-            + (f" ({rate:.0%})" if rate is not None else " (no data yet)"),
-            "low usage means the composer is sending items agents do not need"
+            f"{detail}; {total - eligible} other delivered items excluded",
+            "review low activity matching; the signal is heuristic, not proof of use or disuse"
             if st == WARN else ""))
     except Exception as e:
         out.append(_check("delivery.effectiveness", ERROR, f"uncheckable: {e}"))

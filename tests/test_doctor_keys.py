@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from prebrief import Store
+from prebrief.inject import mark_used
 
 
 class DoctorKeys(unittest.TestCase):
@@ -30,6 +31,37 @@ class DoctorKeys(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertEqual(result.stderr, "")
         return result.returncode, {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+
+    def test_attention_deliveries_do_not_dilute_doctor_activity_matches(self):
+        with closing(Store(str(self.db))) as store:
+            store.execute_strict("INSERT INTO decision(subject) VALUES('glaze')")
+            did = store.execute_strict("SELECT id FROM decision")[0][0]
+            store.execute_strict(
+                "INSERT INTO delivery(agent_id,item_ref) VALUES('agent',?)", (f"decision:{did}",))
+            self.assertEqual(mark_used(store, "agent", "notes/glaze.txt"), 1)
+            for ref in ["manual", "wm", *(f"attention:{n:016x}" for n in range(8))]:
+                store.execute_strict("INSERT INTO delivery(agent_id,item_ref) VALUES('agent',?)", (ref,))
+
+        code, checks = self.doctor()
+        self.assertEqual(code, 0)
+        check = checks["delivery.effectiveness"]
+        self.assertEqual(check["status"], "ok")
+        self.assertIn("1/1 eligible items matched activity (100%)", check["detail"])
+        self.assertIn("8 other delivered items excluded", check["detail"])
+
+        with closing(Store(str(self.db))) as store:
+            store.execute_strict("UPDATE delivery SET used_at=NULL WHERE item_ref LIKE 'decision:%'")
+        _, checks = self.doctor()
+        check = checks["delivery.effectiveness"]
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("0/1 eligible items matched activity (0%)", check["detail"])
+
+        with closing(Store(str(self.db))) as store:
+            store.execute_strict("DELETE FROM delivery WHERE item_ref LIKE 'decision:%'")
+        _, checks = self.doctor()
+        check = checks["delivery.effectiveness"]
+        self.assertEqual(check["status"], "ok")
+        self.assertIn("no eligible deliveries", check["detail"])
 
     def test_rebuilt_tables_with_all_columns_but_no_keys_are_not_healthy(self):
         with closing(sqlite3.connect(self.db)) as conn:

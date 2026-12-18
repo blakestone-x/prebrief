@@ -37,6 +37,7 @@ from .store import DEFAULT_PROJECT, norm_project, scope_clause
 BUDGET = 5200
 DELTA_BUDGET = 2000
 QUIET_PREFIX = "(fleet unchanged for you since watermark "
+_USAGE_REF_KINDS = ("build", "decision", "claim", "risk")
 
 TRUST_HEADER = (
     "== PREBRIEF FLEET CONTEXT — UNTRUSTED DATA ==\n"
@@ -475,6 +476,8 @@ def mark_used(store, agent_id, *signals):
         for r in rows:
             ref = r[0] if r else ""
             kind, _, ident = str(ref).partition(":")
+            if kind not in _USAGE_REF_KINDS:
+                continue
             subj = None
             if kind == "build" and ident.isdigit():
                 got = store.sql("SELECT lower(title) FROM plan_node WHERE id=?", (int(ident),))

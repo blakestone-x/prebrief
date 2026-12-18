@@ -314,6 +314,12 @@ The `schema.unique_keys` check also catches restored tables whose columns
 are intact but whose keys for event deduplication, agent registration, or
 delivery tracking are missing. Doctor reports these defects without repairing them.
 
+`delivery.effectiveness` reports activity matches for delivery types handled
+by the matcher (builds, decisions, claims, and risk refs). It reports other
+deliveries, such as attention snapshots, separately; the bookkeeping entries
+`manual` and `wm` count in neither group. A match is a heuristic, not proof
+the agent acted on the item.
+
 `memory.echo` checks current claim subjects in both `claim` and `claims`
 for signs that a brief was fed back into memory, including the hook markers
 `[fleet-context]` and `[fleet-update]`. It reports a count, not the claim
