@@ -246,6 +246,69 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_cli_output_failure_leaves_first_contact_and_delta_retryable(self):
+        # Portable stdout fault at the real CLI's flush boundary.
+        fail_flush = """
+import io
+import sys
+from prebrief.cli import main
+class FailedOutput(io.StringIO):
+    def flush(self):
+        raise OSError("fixture stdout fault")
+original_stdout = sys.stdout
+sys.stdout = FailedOutput()
+try:
+    code = main()
+finally:
+    sys.stdout = original_stdout
+raise SystemExit(code)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                args = ["payload", "reviewer", "s", "--project", "demo", "--db", str(db)]
+
+                def run(*flags, simulate_failure=False, stdout_encoding="utf-8"):
+                    entry = ["-c", fail_flush] if simulate_failure else ["-m", "prebrief"]
+                    return subprocess.run(
+                        [sys.executable, *entry, *args, *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": stdout_encoding},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+
+                def ledger():
+                    return store.execute_strict("SELECT * FROM delivery ORDER BY item_ref")
+
+                def failed(*flags, ascii_only=False):
+                    result = run(*flags, simulate_failure=not ascii_only,
+                                 stdout_encoding="ascii:strict" if ascii_only else "utf-8")
+                    self.assertNotEqual(result.returncode, 0, result)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("could not write stdout; delivery was not recorded", result.stderr)
+                    self.assertNotIn("fixture stdout fault", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
+                failed()
+                failed("--preview")
+                failed(ascii_only=True)  # Actual python -m, not the fault wrapper.
+                self.assertEqual(ledger(), [])
+                actual = run()
+                self.assertEqual(actual.returncode, 0, actual)
+                self.assertIn("FLEET BRIEF", actual.stdout)
+                before = ledger()
+                self.assertTrue(before)
+                self.assertIn("fleet unchanged", run("--preview").stdout)
+                eid = store.event("observation", "lead", "s", {"text": "add labels"},
+                                  project="demo")
+                failed()
+                failed(ascii_only=True)
+                self.assertEqual(ledger(), before)
+                retry = run()
+                self.assertEqual(retry.returncode, 0, retry)
+                self.assertIn(f"e{eid} observation", retry.stdout)
+                self.assertIn("fleet unchanged", run("--preview").stdout)
+
     def test_first_contact_does_not_consume_unprojected_completion(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "fleet.db"

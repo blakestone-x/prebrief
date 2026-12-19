@@ -213,7 +213,7 @@ def _inline_build(store, task, project=None):
 
 
 def compose(store, agent_id, session, role="builder", task="",
-            project=DEFAULT_PROJECT, *, preview=False, strict_preview=False):
+            project=DEFAULT_PROJECT, *, preview=False, strict_preview=False, emit=None):
     """Compose the injection payload for one agent. Normally fails open.
 
     `project` is the caller's tenant. Pass None to derive it from the agent's
@@ -221,6 +221,9 @@ def compose(store, agent_id, session, role="builder", task="",
     Set preview=True to inspect the deterministic payload without marking
     delivery, advancing the watermark, or calling the optional curator.
     With strict_preview=True, a preview propagates ledger read failures.
+    An optional emit(payload) runs before recording delivery. An emitter
+    exception propagates without recording anything; no emitter preserves the
+    hook's existing compose-and-record behavior.
     """
     strict_ledger = preview and strict_preview
     try:
@@ -229,14 +232,23 @@ def compose(store, agent_id, session, role="builder", task="",
                 project = store.project_of(agent_id)
             except Exception:
                 project = DEFAULT_PROJECT
-        return _compose(store, agent_id, session, role, task,
-                        norm_project(project), preview=preview, strict_ledger=strict_ledger)
+        payload, refs, wm = _compose(store, agent_id, session, role, task,
+                                     norm_project(project), preview=preview,
+                                     strict_ledger=strict_ledger)
     except _DeliveryLedgerUnavailable:
         if strict_ledger:
             raise
-        return ""
+        payload, refs, wm = "", (), 0
     except Exception:
-        return ""
+        payload, refs, wm = "", (), 0
+    if emit is not None:
+        emit(payload)
+    if refs:
+        try:
+            _mark(store, agent_id, refs, wm)
+        except Exception:
+            return ""  # Keep the hook fail-open on an unexpected ledger fault.
+    return payload
 
 
 ITEM_CHARS = 400        # per-item render cap: one item always fits the budget
@@ -356,7 +368,7 @@ def _first_contact(store, agent_id, task, project, scoped, sp, *, preview):
     payload = _wrap(freshness + text, BUDGET)  # finalize FIRST, then check presence
     if preview or not has_manual:
         # Keep first contact retryable if the complete guide could not fit.
-        return payload
+        return payload, (), 0
     refs = ["manual", "wm"]
     for r in store.sql(
             f"SELECT id FROM plan_node WHERE {FB.active_build_filter()} AND {scoped}", sp):
@@ -369,8 +381,7 @@ def _first_contact(store, agent_id, task, project, scoped, sp, *, preview):
         ref = f"decision:{r[0]}"
         if _present(ref, payload):
             refs.append(ref)
-    _mark(store, agent_id, refs, covered)
-    return payload
+    return payload, refs, covered
 
 
 def _candidates(store, led, scoped, sp, project):
@@ -509,14 +520,10 @@ def _delta(store, agent_id, role, task, project, scoped, sp, led, *, preview):
 
     if len(parts) == 1 and text == head:
         # nothing rendered: no untrusted content to fence
-        if not preview:
-            _mark(store, agent_id, ["wm"], since)
-        return (f"{QUIET_PREFIX}{since} — "
-                f"{time.strftime('%Y-%m-%d %H:%M:%S')})")
-    if not preview:
-        refs, wm_advance = _recorded(text, ev_lines, cands, since)
-        _mark(store, agent_id, refs, wm_advance)
-    return _wrap(text, budget + _ENVELOPE)
+        payload = f"{QUIET_PREFIX}{since} — {time.strftime('%Y-%m-%d %H:%M:%S')})"
+        return payload, () if preview else ("wm",), since
+    refs, wm_advance = ((), since) if preview else _recorded(text, ev_lines, cands, since)
+    return _wrap(text, budget + _ENVELOPE), refs, wm_advance
 
 
 def mark_used(store, agent_id, *signals):

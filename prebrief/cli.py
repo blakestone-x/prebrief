@@ -233,10 +233,16 @@ def cmd_payload(args):
     try:
         if args.preview and missing_columns(store):
             raise RuntimeError("incomplete store schema; run prebrief doctor")
-        print(inject.compose(store, args.agent, args.session,
-                             role=args.role, task=args.task,
-                             project=args.project, preview=args.preview,
-                             strict_preview=args.preview))
+        try:
+            inject.compose(store, args.agent, args.session,
+                           role=args.role, task=args.task,
+                           project=args.project, preview=args.preview,
+                           strict_preview=args.preview,
+                           emit=lambda text: print(text, flush=True))
+        except (OSError, UnicodeError):
+            print("prebrief payload: could not write stdout; delivery was not recorded",
+                  file=sys.stderr)
+            return 1
     finally:
         store.close()
 
