@@ -302,22 +302,46 @@ def _recorded(text, ev_lines, cands, since):
     return refs, wm
 
 
+def _first_contact_projection(store, project):
+    """Sample the applied cursor before rendering; never count peers' events."""
+    from .projector import _cursor_value
+
+    own, op = scope_clause(project, shared=False)
+    read = store.execute_strict
+    try:
+        has_state = read("SELECT 1 FROM sqlite_master "
+                         "WHERE type='table' AND name='projector_state'")
+        cursor = (_cursor_value(read("SELECT last_event_id FROM projector_state WHERE id=1"))
+                  if has_state else 0)
+        if cursor and not read("SELECT 1 FROM events WHERE id=?", (cursor,)):
+            raise ValueError("projector cursor does not name an event")
+        covered = read(f"SELECT COALESCE(MAX(id),0) FROM events WHERE id <= ? AND {own}",
+                       (cursor,) + op)[0][0]
+        pending = read(f"SELECT COUNT(*) FROM events WHERE id > ? AND {own}",
+                       (cursor,) + op)[0][0]
+    except Exception:
+        # If freshness cannot be read, a later delta may replay extra events
+        # but first contact must not acknowledge events that weren't folded.
+        return 0, "Projection freshness unavailable; projected rows can be stale.\n"
+    if pending:
+        return int(covered), (
+            f"Projection lag: {pending} event{'s' if pending != 1 else ''} in this project "
+            "not folded when sampled; projected rows can be stale.\n"
+        )
+    return int(covered), ""
+
+
 def _compose(store, agent_id, session, role, task, project, *, preview, strict_ledger=False):
     scoped, sp = scope_clause(project)              # project rows + shared rows
-    own, op = scope_clause(project, shared=False)   # project rows only
     led = _delivered(store, agent_id, strict=strict_ledger)
-    rows = store.sql(
-        f"SELECT COALESCE(MAX(id),0) FROM events WHERE {own}", op)
-    wm_now = int(rows[0][0]) if rows else 0
 
     if "manual" not in led:
-        return _first_contact(store, agent_id, task, project, scoped, sp,
-                              wm_now, preview=preview)
+        return _first_contact(store, agent_id, task, project, scoped, sp, preview=preview)
     return _delta(store, agent_id, role, task, project, scoped, sp, led,
                   preview=preview)
 
 
-def _first_contact(store, agent_id, task, project, scoped, sp, wm_now, *, preview):
+def _first_contact(store, agent_id, task, project, scoped, sp, *, preview):
     """Full brief + task-aware inlining, then record only what it rendered.
 
     The brief caps each section (5 builds, 5 decisions) and the envelope caps
@@ -325,10 +349,11 @@ def _first_contact(store, agent_id, task, project, scoped, sp, wm_now, *, previe
     Whatever did not render is left undelivered and arrives as a NEW BUILD /
     NEW DECISION line in a later delta.
     """
+    covered, freshness = _first_contact_projection(store, project)
     inline = _inline_build(store, task, project=project)
     text, _, has_manual = FB._bounded_first_contact(
-        store, project, BUDGET - _ENVELOPE, inline)
-    payload = _wrap(text, BUDGET)          # finalize FIRST, then check presence
+        store, project, BUDGET - _ENVELOPE - len(freshness), inline)
+    payload = _wrap(freshness + text, BUDGET)  # finalize FIRST, then check presence
     if preview or not has_manual:
         # Keep first contact retryable if the complete guide could not fit.
         return payload
@@ -344,7 +369,7 @@ def _first_contact(store, agent_id, task, project, scoped, sp, wm_now, *, previe
         ref = f"decision:{r[0]}"
         if _present(ref, payload):
             refs.append(ref)
-    _mark(store, agent_id, refs, wm_now)
+    _mark(store, agent_id, refs, covered)
     return payload
 
 

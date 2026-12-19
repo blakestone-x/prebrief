@@ -246,6 +246,84 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_first_contact_does_not_consume_unprojected_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def run(*args):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", *args, "--db", str(db)],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return result.stdout
+
+                def payload(*flags):
+                    return run("payload", "reviewer", "session", "--project", "demo", *flags)
+
+                def ledger():
+                    return dict(store.execute_strict(
+                        "SELECT item_ref, watermark FROM delivery WHERE agent_id='reviewer'"))
+
+                goal = open_plan(store, "lead", "s", "Label the handout", project="demo")
+                self.assertIn("projected:", run("project"))
+                done = set_plan_status(store, "lead", "s", goal, "done", project="demo")
+                store.event("observation", "other", "s", {"text": "other project"},
+                            project="neighbors")
+                preview = payload("--preview")
+                self.assertEqual(ledger(), {})
+                self.assertIn(f'build:{goal} "Label the handout"', preview)
+                self.assertIn("Projection lag: 1 event in this project", preview)
+                actual = payload()
+                self.assertIn("Projection lag: 1 event in this project", actual)
+                self.assertEqual(ledger()["wm"], goal)
+                self.assertEqual(store.execute_strict(
+                    "SELECT status FROM plan_node WHERE id=?", (goal,)), [("open",)])
+
+                self.assertIn("projected:", run("project"))
+                returning = payload("--preview")
+                self.assertIn(f"e{done} plan.done", returning)
+                self.assertNotIn("other project", returning)
+                self.assertIn(f"e{done} plan.done", payload())
+                self.assertEqual(ledger()["wm"], done)
+                self.assertIn("fleet unchanged", payload("--preview"))
+
+    def test_first_contact_reads_an_uninitialized_projection_without_creating_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                store.event("observation", "lead", "s", {"text": "new label"},
+                            project="demo")
+                store.event("observation", "other", "s", {"text": "unrelated"},
+                            project="neighbors")
+                def payload(project, *flags):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reader", "s",
+                         "--project", project, *flags, "--db", str(db)],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    return result.stdout
+
+                def projector_state():
+                    return store.execute_strict(
+                        "SELECT name FROM sqlite_master WHERE name='projector_state'")
+
+                self.assertEqual(projector_state(), [])
+                self.assertNotIn("Projection lag", payload("empty-project", "--preview"))
+                self.assertIn("Projection lag: 1 event in this project",
+                              payload("demo", "--preview"))
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+                self.assertIn("Projection lag: 1 event in this project", payload("demo"))
+                self.assertEqual(store.execute_strict(
+                    "SELECT watermark FROM delivery WHERE item_ref='wm'"), [(0,)])
+                self.assertEqual(projector_state(), [])
+
     def test_returning_payload_announces_active_goals_without_reviving_closed_goals(self):
         with tempfile.TemporaryDirectory() as tmp, closing(Store(str(Path(tmp) / "fleet.db"))) as store:
             db = Path(tmp) / "fleet.db"
