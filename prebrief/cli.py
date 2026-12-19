@@ -478,7 +478,11 @@ def cmd_assess(args):
     fallback when Ollama is down), writes ~/.prebrief/reports/mt-assess-DATE.md,
     and records an observation event so findings surface in the moving target.
     """
-    store = _store()
+    from prebrief.store import Store
+
+    # A daily assessment should read an existing event log, not silently
+    # initialize a typo or adopt an unrelated SQLite database.
+    store = Store(require_event_log=True)
     try:
         _write_assessment(store, args.offline)
     finally:

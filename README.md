@@ -161,7 +161,10 @@ skip Ollama and review the stats yourself. Unlike `stats`, this still
 writes the daily report (including top questions across projects) to
 `~/.prebrief/reports/mt-assess-YYYY-MM-DD.md`, replacing any report for
 that date, and records an observation labeled `offline`. In both modes,
-`assess` exits nonzero on a stats, report, or observation failure. If
+`assess` requires an existing Prebrief event log. Use `prebrief init`
+to create a new store explicitly. A missing or unrelated database does not
+replace the daily report. `assess` exits nonzero on a stats, report, or
+observation failure. If
 reading stats or writing the report fails, the previous report stays
 intact. If only the observation fails, the new report is still available
 at the printed path.

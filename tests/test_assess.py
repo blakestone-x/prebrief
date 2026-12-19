@@ -112,10 +112,11 @@ class OfflineReport(unittest.TestCase):
         from unittest.mock import patch
         from prebrief import cli
 
-        with patch.object(cli, "_store") as factory, \
+        with patch("prebrief.store.Store") as factory, \
                 patch.object(cli, "_assess_stats", side_effect=RuntimeError("stats failed")):
             with self.assertRaisesRegex(RuntimeError, "stats failed"):
                 cli.cmd_assess(Namespace(offline=True))
+            factory.assert_called_once_with(require_event_log=True)
             factory.return_value.close.assert_called_once_with()
 
 
@@ -182,6 +183,7 @@ class AssessmentFailures(unittest.TestCase):
 
         report = self.reports / time.strftime("mt-assess-%Y-%m-%d.md")
         report.write_bytes(b"previous")
+        Store(str(self.db)).close()
         verdict = {"caught": [], "fixed_or_fine": [], "improve": "\ud800",
                    "confidence": 1.0}
         with patch.object(cli, "_assess_local", return_value=(verdict, "mock")):
@@ -192,3 +194,45 @@ class AssessmentFailures(unittest.TestCase):
         self.assertEqual(report.read_bytes(), b"previous")
         self.assertEqual(list(self.reports.iterdir()), [report])
         self.assertEqual(result, 1)
+
+
+class AssessmentCLIPath(unittest.TestCase):
+    def test_offline_assess_cannot_bootstrap_missing_or_unrelated_store(self):
+        import os
+        import sqlite3
+        import subprocess
+        import sys
+        import time
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            reports = home / ".prebrief" / "reports"
+            reports.mkdir(parents=True)
+            report = reports / time.strftime("mt-assess-%Y-%m-%d.md")
+            prior = b"previous successful synthetic report\n"
+            report.write_bytes(prior)
+            missing = home / "misspelled" / "source.db"
+            unrelated = home / "other.db"
+            with closing(sqlite3.connect(unrelated)) as db:
+                db.execute("CREATE TABLE fixture (name TEXT)")
+            original_db = unrelated.read_bytes()
+
+            for target in (missing, unrelated):
+                with self.subTest(target=target.name):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "assess", "--offline"],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "HOME": tmp, "USERPROFILE": tmp, "PREBRIEF_DB": str(target)},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("prebrief assess:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(report.read_bytes(), prior)
+                    self.assertEqual(list(reports.iterdir()), [report])
+            self.assertFalse(missing.parent.exists())
+            self.assertEqual(unrelated.read_bytes(), original_db)
+            with closing(sqlite3.connect(unrelated)) as db:
+                self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [("fixture",)])
