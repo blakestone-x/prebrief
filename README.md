@@ -223,6 +223,10 @@ Build-scoped decisions keep their own standing status and identify the
 visible build as active, done, or abandoned. If the build is not visible or
 not present, the receipt labels the decision build-scoped without naming
 its build. A finished build does not automatically supersede its decisions.
+A returning recipient that already received a foreign shared decision gets
+one explicit retirement notice if its still-shared row is later superseded.
+The notice does not expose the source event, reason, or no-longer-visible
+decisions. A first-contact brief doesn't replay old retirements.
 
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if

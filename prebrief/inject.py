@@ -396,7 +396,7 @@ def _first_contact(store, agent_id, task, project, scoped, sp, *, preview):
     return payload, refs, covered
 
 
-def _candidates(store, led, scoped, sp, project):
+def _candidates(store, agent_id, led, scoped, sp, project):
     """Undelivered items for a returning agent as (ref, rendered_line, exact).
 
     `exact` items are matched by their literal rendering (the composer wrote
@@ -421,6 +421,20 @@ def _candidates(store, led, scoped, sp, project):
                 f"{prefix}{FB.origin_tag(r[4], r[5], project)}"
                 f"NEW DECISION d{r[0]} [{r[1]}] {r[2]} (binds: {r[3]})"),
                 False))
+    # Foreign events must stay private, but a superseded decision is a
+    # visible state transition when its row is still explicitly shared.
+    # Only undo a standing status this recipient was already shown.
+    for ident, source in store.sql(
+            "SELECT d.id, COALESCE(d.project,'default') FROM decision d "
+            "JOIN delivery prior ON prior.item_ref = 'decision:' || d.id "
+            "WHERE prior.agent_id=? AND d.status='superseded' AND d.shared=1 "
+            "AND COALESCE(d.project,'default') != ? ORDER BY d.id",
+            (agent_id, project)):
+        retired = f"decision-retirement:{ident}"
+        if retired not in led:
+            tag = FB.origin_tag(source, "", project)
+            cands.append((retired, f"{tag}RETIRED DECISION d{ident} (superseded)", True))
+
     # Active builds not yet sent (own + shared). Completions still arrive
     # through post-watermark events, not as newly active build cards.
     for r in store.sql(
@@ -493,7 +507,7 @@ def _delta(store, agent_id, role, task, project, scoped, sp, led, *, preview):
             m = re.match(r"\s*e(\d+)\s", ln)
             if m:
                 ev_lines.append((int(m.group(1)), ln))
-    cands = _candidates(store, led, scoped, sp, project)
+    cands = _candidates(store, agent_id, led, scoped, sp, project)
 
     # ---- fit to budget: anything that does not fit stays undelivered ------
     parts, size, n_ev, n_items = [head], len(head), 0, 0

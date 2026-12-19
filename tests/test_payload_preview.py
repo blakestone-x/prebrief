@@ -246,6 +246,125 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_returning_handoff_retires_a_previously_emitted_shared_decision(self):
+        from prebrief import supersede_decision
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(*flags, agent="reader"):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", agent, "s",
+                         "--db", str(db), "--project", "receiving", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    return result.stdout
+
+                def ledger():
+                    return store.execute_strict("SELECT * FROM delivery ORDER BY item_ref")
+
+                shared = make_decision(store, "lead", "s", "Handout size", "A4",
+                                       project="source", shared=1)
+                private = make_decision(store, "lead", "s", "Internal layout", "Draft",
+                                        project="source")
+                removed = make_decision(store, "lead", "s", "Poster paper", "Heavy",
+                                        project="source", shared=1)
+                project_events(store)
+                initial = payload()
+                self.assertIn(f"[from project:source] d{shared} [Handout size] A4", initial)
+                self.assertIn(f"d{removed} [Poster paper] Heavy", initial)
+                self.assertIn(f"d{shared} [Handout size] A4", payload(agent="other-reader"))
+                self.assertIn("fleet unchanged", payload("--preview"))
+                retirement = supersede_decision(store, "lead", "s", shared,
+                                               reason="Internal reason", project="source")
+                supersede_decision(store, "lead", "s", private, project="source")
+                make_decision(store, "lead", "s", "Poster paper", "Revised confidential",
+                              decision_id=removed, project="source", shared=0)
+                supersede_decision(store, "lead", "s", removed,
+                                   reason="Private withdrawal", project="source")
+                project_events(store)
+                self.assertEqual(store.execute_strict(
+                    "SELECT status, shared FROM decision WHERE id=?", (removed,)),
+                    [("superseded", 0)])
+                before = ledger()
+                expected = f"[from project:source] RETIRED DECISION d{shared} (superseded)"
+                first = payload("--preview")
+                self.assertIn(expected, first)
+                self.assertNotIn(f"e{retirement} decision.supersede", first)
+                self.assertNotIn("Internal reason", first)
+                self.assertNotIn("Internal layout", first)
+                self.assertNotIn(f"RETIRED DECISION d{private}", first)
+                self.assertNotIn(f"d{removed} ", first)
+                self.assertNotIn("Poster paper", first)
+                self.assertNotIn("Revised confidential", first)
+                self.assertNotIn("Private withdrawal", first)
+                self.assertEqual(ledger(), before)
+                self.assertIn(expected, payload())
+                self.assertIn("fleet unchanged", payload("--preview"))
+                self.assertIn(expected, payload("--preview", agent="other-reader"))
+                self.assertIn(expected, payload(agent="other-reader"))
+                self.assertIn("fleet unchanged", payload("--preview", agent="other-reader"))
+                fresh = payload(agent="fresh-reader")
+                self.assertIn("FLEET BRIEF", fresh)
+                self.assertNotIn("RETIRED DECISION", fresh)
+                self.assertNotIn("Handout size", fresh)
+                self.assertIn("fleet unchanged", payload("--preview", agent="fresh-reader"))
+
+    def test_retirement_that_does_not_fit_is_not_marked_emitted(self):
+        from prebrief import supersede_decision
+
+        tight_cli = """
+from prebrief import inject
+from prebrief.cli import main
+inject.DELTA_BUDGET = 1
+inject.ITEM_CHARS = 150
+inject._curated = lambda *args: None
+raise SystemExit(main())
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(*flags, tight=False):
+                    entry = ["-c", tight_cli] if tight else ["-m", "prebrief"]
+                    result = subprocess.run(
+                        [sys.executable, *entry, "payload", "reader", "s",
+                         "--db", str(db), "--project", "receiving", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    return result.stdout
+
+                def receipt():
+                    return store.execute_strict(
+                        "SELECT item_ref FROM delivery WHERE item_ref=?", (ref,))
+
+                shared = make_decision(store, "lead", "s", "Paper", "matte",
+                                       project="source", shared=1)
+                project_events(store)
+                self.assertIn(f"d{shared} [Paper] matte", payload())
+                supersede_decision(store, "lead", "s", shared, project="source")
+                other = store.event("observation", "reviewer-" * 8, "s",
+                                    {"text": "labels"}, project="receiving")
+                project_events(store)
+                ref = f"decision-retirement:{shared}"
+                notice = f"RETIRED DECISION d{shared} (superseded)"
+                constrained = payload(tight=True)
+                self.assertIn(f"e{other} observation", constrained)
+                self.assertNotIn(notice, constrained)
+                self.assertEqual(receipt(), [])
+                self.assertIn(notice, payload("--preview"))
+                self.assertEqual(receipt(), [])
+                self.assertIn(notice, payload())
+                self.assertEqual(receipt(), [(ref,)])
+                self.assertIn("fleet unchanged", payload("--preview"))
+
     def test_handoff_labels_standing_build_scope_without_exposing_hidden_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "fleet.db"
