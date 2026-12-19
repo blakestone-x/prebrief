@@ -173,12 +173,14 @@ def _inline_build(store, task, project=None):
     """Task-aware inlining: if the agent's task matches an open build's goal
     title, inline that build's nodes and scoped decisions — the orchestrator
     follows the pointer FOR the agent whose work it serves. Only builds this
-    project may see are candidates."""
+    project may see are candidates. Return the block and renderer-owned
+    end offsets for goal rows; delivery must not infer these from free text."""
     words = [w.lower() for w in (task or "").split() if len(w) > 3]
     if not words:
-        return ""
+        return "", {}
     scoped, sp = scope_clause(project)
-    chunks = []
+    chunks, goal_ends = [], {}
+    offset = 0
     try:
         goals = store.sql(
             "SELECT id, title, COALESCE(project,'default'), COALESCE(origin,'') "
@@ -189,6 +191,7 @@ def _inline_build(store, task, project=None):
                 continue
             tag = FB.origin_tag(gproj, gorigin, project)
             lines = [f"\n-- YOUR BUILD ({tag}matched '{title}') --"]
+            goal_end = None
             node_cap, decision_cap = 12, 6
             nodes = store.sql(
                 "SELECT id, kind, title, status, COALESCE(owner,''), "
@@ -213,15 +216,22 @@ def _inline_build(store, task, project=None):
                 lines.append("  Inline limits: " + "; ".join(limits) + ".")
             for r in nodes:
                 own = f" @{r[4]}" if r[4] else ""
-                lines.append(f"  {FB.origin_tag(r[5], r[6], project)}"
-                             f"[node:{r[0]}/{r[1]}] {r[2]} [{r[3]}]{own}")
+                row = (f"  {FB.origin_tag(r[5], r[6], project)}"
+                       f"[node:{r[0]}/{r[1]}] {r[2]} [{r[3]}]{own}")
+                lines.append(row)
+                if r[0] == gid and r[1] == "goal":
+                    goal_end = offset + len("\n".join(lines))
             for r in decisions:
                 lines.append(f"  {FB.origin_tag(r[4], r[5], project)}"
                              f"[decision:{r[0]}] [{r[1]}] {r[2]} (binds: {r[3]})")
-            chunks.append("\n".join(lines))
+            chunk = "\n".join(lines)
+            if goal_end is not None:
+                goal_ends[f"build:{gid}"] = goal_end
+            chunks.append(chunk)
+            offset += len(chunk) + 1
     except Exception:
         pass
-    return "\n".join(chunks)
+    return "\n".join(chunks), goal_ends
 
 
 def compose(store, agent_id, session, role="builder", task="",
@@ -374,8 +384,8 @@ def _first_contact(store, agent_id, task, project, scoped, sp, *, preview):
     NEW DECISION line in a later delta.
     """
     covered, freshness = _first_contact_projection(store, project)
-    inline = _inline_build(store, task, project=project)
-    text, _, has_manual = FB._bounded_first_contact(
+    inline, inline_goals = _inline_build(store, task, project=project)
+    text, _, has_manual, inline_kept = FB._bounded_first_contact(
         store, project, BUDGET - _ENVELOPE - len(freshness), inline)
     payload = _wrap(freshness + text, BUDGET)  # finalize FIRST, then check presence
     if preview or not has_manual:
@@ -385,7 +395,7 @@ def _first_contact(store, agent_id, task, project, scoped, sp, *, preview):
     for r in store.sql(
             f"SELECT id FROM plan_node WHERE {FB.active_build_filter()} AND {scoped}", sp):
         ref = f"build:{r[0]}"
-        if _present(ref, payload):
+        if inline_goals.get(ref, inline_kept + 1) <= inline_kept or _present(ref, payload):
             refs.append(ref)
     for r in store.sql(
             f"SELECT id FROM decision WHERE status='standing' AND {scoped}",

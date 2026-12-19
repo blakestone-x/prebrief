@@ -246,6 +246,63 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_task_inline_goal_counts_as_emitted_only_if_its_line_fits(self):
+        tiny = """
+import sys
+from prebrief import inject
+from prebrief.cli import main
+inject.BUDGET = int(sys.argv.pop(1))
+raise SystemExit(main())
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(agent, *flags, budget=None):
+                    entry = ["-c", tiny, str(budget)] if budget else ["-m", "prebrief"]
+                    result = subprocess.run(
+                        [sys.executable, *entry, "payload", agent, "s", "--db", str(db),
+                         "--project", "workshop", "--task", "glaze", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    return result.stdout
+
+                def refs(agent):
+                    return {r[0] for r in store.execute_strict(
+                        "SELECT item_ref FROM delivery WHERE agent_id=?", (agent,))}
+
+                goal = open_plan(store, "lead", "s", "Glaze handoff", project="workshop")
+                for n in range(5):
+                    open_plan(store, "lead", "s", f"Newer work {n} " + "a" * 150,
+                              project="workshop")
+                project_events(store)
+                displayed = f"[node:{goal}/goal] Glaze handoff [open]"
+                ref = f"build:{goal}"
+                preview = payload("reader", "--preview")
+                self.assertIn(displayed, preview)
+                self.assertNotIn(f'{ref} "Glaze handoff"', preview)
+                self.assertEqual(refs("reader"), set())
+                actual = payload("reader")
+                self.assertIn(displayed, actual)
+                self.assertNotIn(f'{ref} "Glaze handoff"', actual)
+                self.assertIn("fleet unchanged", payload("reader", "--preview"))
+                self.assertIn(ref, refs("reader"))
+
+                # Cut inside the goal row, just after the matched block's header.
+                from prebrief.inject import TRUST_FOOTER
+
+                budget = (preview.index("  " + displayed) + len(TRUST_FOOTER) + 1
+                          + len("  (truncated at budget)") + 8)
+                constrained = payload("limited-reader", budget=budget)
+                self.assertIn("HOW TO GO DEEPER", constrained)
+                self.assertIn("YOUR BUILD (matched 'Glaze handoff')", constrained)
+                self.assertNotIn(displayed, constrained)
+                self.assertNotIn(ref, refs("limited-reader"))
+                self.assertIn(f'NEW BUILD {ref} "Glaze handoff"', payload("limited-reader", "--preview"))
+
     def test_returning_handoff_retires_a_previously_emitted_shared_decision(self):
         from prebrief import supersede_decision
 

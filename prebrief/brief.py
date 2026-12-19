@@ -233,12 +233,12 @@ def _full_brief_body(store, project, *, strict=False):
 
 
 def _bounded_first_contact(store, project, budget, inline="", *, strict=False):
-    """Fit data and the complete manual, returning (text, watermark, has_manual)."""
+    """Return fitted text, watermark, manual presence and surviving inline length."""
     body, wm = _full_brief_body(store, project, strict=strict)
     manual = "\n" + _manual(project)
     complete = body + manual + inline
     if len(complete) <= budget:
-        return complete, wm, True
+        return complete, wm, True, len(inline)
 
     # Keep the under-budget ordering unchanged. When space runs out, reserve
     # the manual first and drop whole data lines before it instead of cutting it.
@@ -246,16 +246,16 @@ def _bounded_first_contact(store, project, budget, inline="", *, strict=False):
     note = "  (truncated at budget)"
     room = budget - len(suffix) - len(note)
     if room < 0:
-        return suffix, wm, bool(suffix)
+        return suffix, wm, bool(suffix), 0
     # Keep only complete physical lines; the next newline precedes the notice.
     prefix = (body + inline)[:room].rpartition("\n")[0]
     fitted = (prefix + "\n" if prefix else "") + note + suffix
-    return fitted, wm, bool(suffix)
+    return fitted, wm, bool(suffix), max(0, len(prefix) - len(body))
 
 
 def full_brief(store, project=None, *, strict=False):
     """Render the full fleet brief. Strict operator reads reject failed sections."""
-    text, wm, _ = _bounded_first_contact(store, project, BUDGET_CHARS, strict=strict)
+    text, wm, _, _ = _bounded_first_contact(store, project, BUDGET_CHARS, strict=strict)
     return text, wm
 
 
