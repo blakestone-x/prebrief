@@ -8,6 +8,7 @@ import unittest
 
 from prebrief.store import Store
 from prebrief.client import register
+from prebrief import make_decision, project_events
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +61,52 @@ class SuiteStatusExample(unittest.TestCase):
         self.assertEqual([self.lanes.read_bytes(), self.stats.read_bytes()], inputs)
         self.assertEqual(snapshot.read_bytes(), before)
         self.assertFalse(list(self.root.glob("synthetic-snapshot.db-*")))
+
+    def test_reports_pending_decision_in_an_actual_backup(self):
+        source = self.root / "synthetic-source.db"
+        snapshot = self.root / "synthetic-snapshot.db"
+        store = Store(str(source))
+        try:
+            first = make_decision(store, "synthetic-project", "session", "private-title-one", "older")
+            project_events(store, upto=first)
+            make_decision(store, "synthetic-project", "session", "private-title-two", "newer")
+        finally:
+            store.close()
+
+        backup = self.run_cli("-m", "prebrief", "backup", snapshot, "--db", source)
+        self.assertEqual(backup.returncode, 0, backup.stderr)
+        binary = snapshot.read_bytes()
+        enriched = self.run_cli("-m", "prebrief", "stats", "--snapshot-info", "--db", snapshot)
+        self.assertEqual(enriched.returncode, 0, enriched.stderr)
+        report = json.loads(enriched.stdout)
+        self.assertEqual(report["snapshot"]["pending_events"], 1)
+        self.stats.write_text(enriched.stdout, encoding="utf-8")
+        result = self.run_example()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("decision handoff: 1 standing; pending projector events: 1", result.stdout)
+        self.assertIn("Standing decisions in this snapshot may be stale.", result.stdout)
+        self.assertNotIn("private-title", result.stdout)
+        self.assertEqual(snapshot.read_bytes(), binary)
+
+        del report["snapshot"]
+        self.stats.write_text(json.dumps(report), encoding="utf-8")
+        legacy = self.run_example()
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertIn("projection status unknown", legacy.stdout)
+
+    def test_zero_is_not_freshness_and_malformed_snapshot_is_not_unknown(self):
+        good = {"sampled_at_utc": "2026-12-19T08:00:00Z", "projector_cursor": 1, "pending_events": 0}
+        stats = dict(STATS, current={"live_agents": 1, "standing_decisions": 2})
+        self.stats.write_text(json.dumps(dict(stats, snapshot=good)), encoding="utf-8")
+        clean = self.run_example()
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertIn("decision handoff: 2 standing; pending projector events: 0", clean.stdout)
+        self.assertIn("does not establish its freshness", clean.stdout)
+        for invalid in (None, {"pending_events": 0}, dict(good, pending_events=False),
+                        dict(good, projector_cursor=-1), dict(good, sampled_at_utc="synthetic-secret")):
+            with self.subTest(snapshot=invalid):
+                self.stats.write_text(json.dumps(dict(stats, snapshot=invalid)), encoding="utf-8")
+                self.assert_failure("Invalid Prebrief report.")
 
     def test_rejects_list_rows_shape_and_inconsistent_counts_without_echoing_input(self):
         for raw in (

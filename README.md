@@ -182,7 +182,7 @@ snapshot in a scratch directory, run:
 
 ```bash
 lm --list --summary --json > lane-summary.json
-python -m prebrief stats --db ./scratch/backup.db > prebrief-stats.json
+python -m prebrief stats --snapshot-info --db ./scratch/backup.db > prebrief-stats.json
 python examples/suite_status.py lane-summary.json prebrief-stats.json
 ```
 
@@ -194,7 +194,12 @@ names, paths, IDs, or transcript data. The two reports are sampled separately:
 Lane Manager counts saves in its local inventory when exported; Prebrief
 counts presence at the time `stats` ran against its input store, across that
 store's projects. They can be different ages and scopes. Do not sum the
-counts or assume they identify the same agents.
+counts or assume they identify the same agents. The separate decision
+handoff line shows the aggregate standing-decision count and pending
+projector events. With events pending, decisions may lag this snapshot's
+own event log. Zero pending doesn't tell you when the backup was made.
+Older stats without snapshot information still open, but the decision
+projection status is shown as unknown.
 
 **Operator briefs.** `prebrief brief --db fleet.db` reads an existing
 store without writing. If a section cannot be read, the command exits

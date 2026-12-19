@@ -1,6 +1,7 @@
 """Put Lane Manager's saved plan beside Prebrief's activity report, offline."""
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -48,11 +49,24 @@ def saved_counts(path):
     return total, fresh, resume, skipped
 
 
-def live_count(path):
+def prebrief_counts(path):
     report = read_object(path)
     if not isinstance(report.get("last_24h"), dict) or not isinstance(report.get("current"), dict):
         raise ValueError("expected a Prebrief stats report")
-    return count(report["current"].get("live_agents"))
+    live = count(report["current"].get("live_agents"))
+    if "snapshot" not in report:
+        return live, None
+    snapshot = report["snapshot"]
+    if not isinstance(snapshot, dict):
+        raise ValueError("expected Prebrief snapshot information")
+    timestamp = snapshot.get("sampled_at_utc")
+    if not isinstance(timestamp, str) or not timestamp.endswith("Z"):
+        raise ValueError("expected an ISO UTC snapshot time")
+    parsed = datetime.fromisoformat(timestamp[:-1] + "+00:00")
+    if parsed.isoformat() != timestamp[:-1] + "+00:00":
+        raise ValueError("expected an ISO UTC snapshot time")
+    count(snapshot.get("projector_cursor"))
+    return live, (count(report["current"].get("standing_decisions")), count(snapshot.get("pending_events")))
 
 
 def main():
@@ -66,12 +80,21 @@ def main():
     except (OSError, ValueError, RecursionError):
         parser.exit(1, "Invalid Lane Manager report. Use lm --list --summary --json.\n")
     try:
-        live = live_count(args.prebrief_stats)
+        live, decision_handoff = prebrief_counts(args.prebrief_stats)
     except (OSError, ValueError, RecursionError):
         parser.exit(1, "Invalid Prebrief report. Use prebrief stats.\n")
     print(f"Lane Manager saved restore plan: {total} total "
           f"({fresh} start fresh, {resume} attempt resume); skipped files: {skipped}.")
     print(f"Prebrief live agents when stats ran: {live} (across projects in its input store).")
+    if decision_handoff is None:
+        print("Prebrief decision handoff: projection status unknown. Use stats --snapshot-info.")
+    else:
+        standing, pending = decision_handoff
+        print(f"Prebrief decision handoff: {standing} standing; pending projector events: {pending}.")
+        if pending:
+            print("Standing decisions in this snapshot may be stale.")
+        else:
+            print("No pending events in this snapshot does not establish its freshness.")
     print("Independent snapshots: saved lanes are not live agents. Do not add or match these counts.")
 
 
