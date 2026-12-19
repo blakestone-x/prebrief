@@ -175,6 +175,15 @@ time is when the report ran, not when a database backup was taken. An invalid
 cursor fails the enriched report rather than reporting zero pending. Default
 `stats` output is unchanged.
 
+For the source event boundary, opt in with `prebrief stats --source-event-info`.
+It includes snapshot metadata and `last_recorded_event_at_utc`: the stored
+timestamp of the last row in event-log order, not the greatest timestamp or
+the time the projector ran. The new field includes no event ID or content.
+An empty log, unusable timestamp, or timestamp later than the sample reports
+`null` rather than substituting the check time. This field does not establish
+backup creation time, completeness, or agent liveness. The previous
+`--snapshot-info` and default report schemas do not change.
+
 **Optional Lane Manager handoff.** [This example](examples/suite_status.py)
 puts the saved restore plan beside Prebrief's live-agent count. From this
 checkout, with Lane Manager's `lm` already available and a Prebrief backup
@@ -182,7 +191,7 @@ snapshot in a scratch directory, run:
 
 ```bash
 lm --list --summary --json > lane-summary.json
-python -m prebrief stats --snapshot-info --db ./scratch/backup.db > prebrief-stats.json
+python -m prebrief stats --source-event-info --db ./scratch/backup.db > prebrief-stats.json
 python examples/suite_status.py lane-summary.json prebrief-stats.json
 ```
 
@@ -198,8 +207,10 @@ counts or assume they identify the same agents. The separate decision
 handoff line shows the aggregate standing-decision count and pending
 projector events. With events pending, decisions may lag this snapshot's
 own event log. Zero pending doesn't tell you when the backup was made.
-Older stats without snapshot information still open, but the decision
-projection status is shown as unknown.
+With source-event metadata, the example distinguishes the recorded event
+time from the time the report was generated (or explicitly says the source
+time is unknown). Older reports still open without the source-time lines;
+without snapshot metadata, projection status is shown as unknown.
 
 **Operator briefs.** `prebrief brief --db fleet.db` reads an existing
 store without writing. If a section cannot be read, the command exits

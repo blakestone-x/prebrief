@@ -1,5 +1,7 @@
 """The portfolio status example consumes only two aggregate reports."""
+from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -94,6 +96,111 @@ class SuiteStatusExample(unittest.TestCase):
         self.assertEqual(legacy.returncode, 0, legacy.stderr)
         self.assertIn("projection status unknown", legacy.stdout)
 
+    def test_old_backup_report_has_distinct_source_event_and_check_times(self):
+        source = self.root / "synthetic-source.db"
+        snapshot = self.root / "synthetic-snapshot.db"
+        store = Store(str(source))
+        try:
+            first = make_decision(store, "fictional-author", "session", "Paper", "matte")
+            project_events(store, upto=first)
+            last = make_decision(store, "fictional-author", "session", "Labels", "blue")
+            # Event order is independent of the stored wall-clock values.
+            store.execute_strict("UPDATE events SET ts=? WHERE id=?",
+                                 ("2013-01-01T00:00:00Z", first))
+            store.execute_strict("UPDATE events SET ts=? WHERE id=?",
+                                 ("2012-03-01T06:00:00+02:00", last))
+        finally:
+            store.close()
+
+        backup = self.run_cli("-m", "prebrief", "backup", snapshot, "--db", source)
+        self.assertEqual(backup.returncode, 0, backup.stderr)
+        old_file_time = 1_100_000_000
+        os.utime(snapshot, (old_file_time, old_file_time))
+        before = snapshot.read_bytes()
+
+        def stats(*flags):
+            proc = self.run_cli("-m", "prebrief", "stats", "--db", snapshot, *flags)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+
+        self.assertEqual(set(stats()), {"last_24h", "current"})
+        previous = stats("--snapshot-info")
+        self.assertEqual(set(previous["snapshot"]),
+                         {"sampled_at_utc", "pending_events", "projector_cursor"})
+        enriched = stats("--source-event-info")
+        info = enriched["snapshot"]
+        self.assertEqual(info["pending_events"], 1)
+        self.assertEqual(info["projector_cursor"], first)
+        self.assertEqual(info["last_recorded_event_at_utc"], "2012-03-01T04:00:00Z")
+        as_of = datetime.fromisoformat(info["sampled_at_utc"][:-1] + "+00:00")
+        self.assertGreater(as_of.timestamp(), old_file_time)
+        self.assertLess(abs((datetime.now(timezone.utc) - as_of).total_seconds()), 120)
+        self.stats.write_text(json.dumps(enriched), encoding="utf-8")
+        result = self.run_example()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("event-log tail: 2012-03-01T04:00:00Z (stored event time)", result.stdout)
+        self.assertIn(f"stats sampled: {info['sampled_at_utc']} (report time)", result.stdout)
+        self.assertIn("decision handoff: 1 standing; pending projector events: 1", result.stdout)
+        self.assertIn("do not establish backup age or agent liveness", result.stdout)
+        for private in ("fictional-author", "Labels", "matte", "synthetic-snapshot"):
+            self.assertNotIn(private, result.stdout + json.dumps(enriched))
+        self.assertEqual(snapshot.read_bytes(), before)
+        self.assertEqual(snapshot.stat().st_mtime, old_file_time)
+
+    def test_source_event_time_unknown_is_never_substituted_by_sample_time(self):
+        db = self.root / "fictional-empty.db"
+        store = Store(str(db))
+        try:
+            def check(expected):
+                stats = self.run_cli("-m", "prebrief", "stats", "--source-event-info",
+                                     "--db", db)
+                self.assertEqual(stats.returncode, 0, stats.stderr)
+                result = json.loads(stats.stdout)
+                self.assertEqual(result["snapshot"]["last_recorded_event_at_utc"], expected)
+                self.stats.write_text(stats.stdout, encoding="utf-8")
+                return self.run_example()
+
+            self.assertIn("event-log tail time: unknown", check(None).stdout)
+            eid = store.event("observation", "fictional-author", "s", {"x": "sample"})
+            for value in ("not-a-date", "2999-01-01T00:00:00Z",
+                          "2000-01-01T12:34:56", 9_000_000_000_000_000):
+                with self.subTest(value=value):
+                    store.execute_strict("UPDATE events SET ts=? WHERE id=?", (value, eid))
+                    combined = check(None)
+                    self.assertEqual(combined.returncode, 0, combined.stderr)
+                    self.assertIn("event-log tail time: unknown", combined.stdout)
+                    self.assertNotIn(str(value), combined.stdout)
+            store.execute_strict("UPDATE events SET ts=? WHERE id=?",
+                                 ("2000-01-01T00:00:00Z", eid))
+            self.assertIn("2000-01-01T00:00:00Z", check("2000-01-01T00:00:00Z").stdout)
+            store.execute_strict("UPDATE events SET ts=? WHERE id=?", (946684800, eid))
+            self.assertIn("2000-01-01T00:00:00Z", check("2000-01-01T00:00:00Z").stdout)
+        finally:
+            store.close()
+
+    def test_legacy_reports_keep_exact_previous_stdout(self):
+        common = (
+            "Lane Manager saved restore plan: 3 total (2 start fresh, 1 attempt resume); skipped files: 1.\n"
+            "Prebrief live agents when stats ran: 1 (across projects in its input store).\n"
+        )
+        end = "Independent snapshots: saved lanes are not live agents. Do not add or match these counts.\n"
+        old_no_snapshot = self.run_example()
+        self.assertEqual(old_no_snapshot.returncode, 0, old_no_snapshot.stderr)
+        self.assertEqual(old_no_snapshot.stdout, common + (
+            "Prebrief decision handoff: projection status unknown. Use stats --snapshot-info.\n"
+        ) + end)
+        legacy_info = {"sampled_at_utc": "2026-12-19T08:00:00Z", "projector_cursor": 0,
+                       "pending_events": 0}
+        stats = dict(STATS, current={"live_agents": 1, "standing_decisions": 0},
+                     snapshot=legacy_info)
+        self.stats.write_text(json.dumps(stats), encoding="utf-8")
+        old_enriched = self.run_example()
+        self.assertEqual(old_enriched.returncode, 0, old_enriched.stderr)
+        self.assertEqual(old_enriched.stdout, common + (
+            "Prebrief decision handoff: 0 standing; pending projector events: 0.\n"
+            "No pending events in this snapshot does not establish its freshness.\n"
+        ) + end)
+
     def test_zero_is_not_freshness_and_malformed_snapshot_is_not_unknown(self):
         good = {"sampled_at_utc": "2026-12-19T08:00:00Z", "projector_cursor": 1, "pending_events": 0}
         stats = dict(STATS, current={"live_agents": 1, "standing_decisions": 2})
@@ -103,7 +210,9 @@ class SuiteStatusExample(unittest.TestCase):
         self.assertIn("decision handoff: 2 standing; pending projector events: 0", clean.stdout)
         self.assertIn("does not establish its freshness", clean.stdout)
         for invalid in (None, {"pending_events": 0}, dict(good, pending_events=False),
-                        dict(good, projector_cursor=-1), dict(good, sampled_at_utc="synthetic-secret")):
+                        dict(good, projector_cursor=-1), dict(good, sampled_at_utc="synthetic-secret"),
+                        dict(good, last_recorded_event_at_utc="synthetic-secret"),
+                        dict(good, last_recorded_event_at_utc="2030-12-19T08:00:00Z")):
             with self.subTest(snapshot=invalid):
                 self.stats.write_text(json.dumps(dict(stats, snapshot=invalid)), encoding="utf-8")
                 self.assert_failure("Invalid Prebrief report.")

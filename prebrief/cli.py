@@ -368,6 +368,32 @@ def _stats_snapshot_info(store, now):
     }
 
 
+def _source_tail_event_time(store, now):
+    """Return the tail row's recorded UTC time, not a backup or liveness time."""
+    from datetime import datetime, timezone
+
+    rows = store.execute_strict("SELECT ts FROM events ORDER BY id DESC LIMIT 1")
+    if not rows:
+        return None
+    value = rows[0][0]
+    try:
+        if type(value) in (int, float):
+            stamp = datetime.fromtimestamp(value, timezone.utc)
+        elif isinstance(value, str):
+            timestamp = value[:-1] + "+00:00" if value.endswith("Z") else value
+            stamp = datetime.fromisoformat(timestamp)
+            if stamp.utcoffset() is None:
+                return None  # An unqualified clock value is not portable.
+            stamp = stamp.astimezone(timezone.utc)
+        else:
+            return None
+        if stamp > datetime.fromtimestamp(now, timezone.utc):
+            return None
+        return stamp.isoformat().replace("+00:00", "Z")
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def cmd_stats(args):
     """Fleet totals only; never emit question text or invoke the assessor."""
     from prebrief.store import Store, missing_columns
@@ -378,7 +404,10 @@ def cmd_stats(args):
         now = time.time()
         day = _assess_stats(store, counts_only=True, now=now)
         # Store pins a read transaction. Metadata and counts share that snapshot.
-        snapshot = _stats_snapshot_info(store, now) if args.snapshot_info else None
+        snapshot = (_stats_snapshot_info(store, now)
+                    if args.snapshot_info or args.source_event_info else None)
+        if args.source_event_info:
+            snapshot["last_recorded_event_at_utc"] = _source_tail_event_time(store, now)
     finally:
         store.close()
     deliveries, recipients = day["deliveries"][0]
@@ -550,6 +579,8 @@ def main(argv=None):
     p.add_argument("--db", default=None, help="existing store path override")
     p.add_argument("--snapshot-info", action="store_true",
                    help="include the UTC sample time, projection cursor and pending event count")
+    p.add_argument("--source-event-info", action="store_true",
+                   help="include snapshot info and the stored UTC time of its event-log tail")
     p.set_defaults(fn=cmd_stats)
 
     p = sub.add_parser("assess",

@@ -49,6 +49,15 @@ def saved_counts(path):
     return total, fresh, resume, skipped
 
 
+def utc_time(value):
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError("expected an ISO UTC snapshot time")
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    if parsed.isoformat() != value[:-1] + "+00:00":
+        raise ValueError("expected an ISO UTC snapshot time")
+    return parsed
+
+
 def prebrief_counts(path):
     report = read_object(path)
     if not isinstance(report.get("last_24h"), dict) or not isinstance(report.get("current"), dict):
@@ -59,14 +68,18 @@ def prebrief_counts(path):
     snapshot = report["snapshot"]
     if not isinstance(snapshot, dict):
         raise ValueError("expected Prebrief snapshot information")
-    timestamp = snapshot.get("sampled_at_utc")
-    if not isinstance(timestamp, str) or not timestamp.endswith("Z"):
-        raise ValueError("expected an ISO UTC snapshot time")
-    parsed = datetime.fromisoformat(timestamp[:-1] + "+00:00")
-    if parsed.isoformat() != timestamp[:-1] + "+00:00":
-        raise ValueError("expected an ISO UTC snapshot time")
+    sampled_at = snapshot.get("sampled_at_utc")
+    parsed_sample = utc_time(sampled_at)
+    source = None
+    if "last_recorded_event_at_utc" in snapshot:
+        tail = snapshot["last_recorded_event_at_utc"]
+        if tail is not None and utc_time(tail) > parsed_sample:
+            raise ValueError("source event time is later than the sample time")
+        source = (sampled_at, tail)
     count(snapshot.get("projector_cursor"))
-    return live, (count(report["current"].get("standing_decisions")), count(snapshot.get("pending_events")))
+    standing = count(report["current"].get("standing_decisions"))
+    return live, (standing, count(snapshot.get("pending_events")), source)
+
 
 
 def main():
@@ -89,12 +102,20 @@ def main():
     if decision_handoff is None:
         print("Prebrief decision handoff: projection status unknown. Use stats --snapshot-info.")
     else:
-        standing, pending = decision_handoff
+        standing, pending, source = decision_handoff
         print(f"Prebrief decision handoff: {standing} standing; pending projector events: {pending}.")
         if pending:
             print("Standing decisions in this snapshot may be stale.")
         else:
             print("No pending events in this snapshot does not establish its freshness.")
+        if source is not None:
+            sampled_at, tail = source
+            if tail is None:
+                print("Prebrief source event-log tail time: unknown.")
+            else:
+                print(f"Prebrief source event-log tail: {tail} (stored event time).")
+            print(f"Prebrief stats sampled: {sampled_at} (report time).")
+            print("Event time and report time do not establish backup age or agent liveness.")
     print("Independent snapshots: saved lanes are not live agents. Do not add or match these counts.")
 
 
