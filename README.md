@@ -287,6 +287,11 @@ SQLite may still create WAL sidecars. `--preview` (or `compose(..., preview=True
 in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
 can differ. Without `--preview`, printing a payload records delivery.
+Returning payloads report a nonempty attention summary when it changes from
+the last one emitted for that recipient and project, including a return to
+a previous summary as older questions expire. Unchanged summaries are not
+repeated. Older unscoped history remains in the ledger but does not suppress
+the first scoped summary.
 In either mode, omit `--db` to use the configured store. An explicit
 `--db ""` exits 1 without reading or recording delivery in that store.
 

@@ -112,6 +112,97 @@ class PayloadPreview(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_recurring_attention_snapshot_reports_a_shift_not_a_repeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(*flags):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reviewer", "session",
+                         "--db", str(db), "--project", "demo", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return result.stdout
+
+                def add(actor, question):
+                    return store.event("observation", actor, "notes",
+                                       {"traversal": True, "q": question}, project="demo")
+
+                def expire(eid):
+                    store.execute_strict("UPDATE events SET ts=? WHERE id=?",
+                                         (time.time() - 48 * 3600, eid))
+
+                def snapshots():
+                    return store.execute_strict(
+                        "SELECT item_ref, watermark, delivered_at FROM delivery "
+                        "WHERE agent_id='reviewer' AND item_ref LIKE 'attention:%' "
+                        "ORDER BY watermark, item_ref")
+
+                payload()  # first contact before the first survey question
+                add("first", "Where are the blank labels?")
+                self.assertIn("FLEET ATTENTION (24h):\n  1x :: Where are the blank labels?",
+                              payload())
+                b = add("second", "Where are the envelopes?")
+                # A delayed observation can enter this window later but leave
+                # it first. Keep the first question live and age out only B.
+                store.execute_strict("UPDATE events SET ts=? WHERE id=?",
+                                     (time.time() - 23 * 3600, b))
+                self.assertIn("FLEET ATTENTION (24h):\n  1x :: Where are the envelopes?",
+                              payload())
+                # A clock tie must not decide which summary was last.
+                store.execute_strict(
+                    "UPDATE delivery SET delivered_at=1 WHERE item_ref LIKE 'attention:%'")
+                expire(b)  # Move outside the window without adding a delta event.
+                before = snapshots()
+                self.assertEqual([row[1:] for row in before], [(1, 1.0), (2, 1.0)])
+                returning = "FLEET ATTENTION (24h):\n  1x :: Where are the blank labels?"
+                self.assertIn(returning, payload("--preview"))
+                self.assertEqual(snapshots(), before)
+                self.assertIn(returning, payload())
+                after = snapshots()
+                self.assertEqual(len(after), 2)
+                self.assertEqual(after[-1][:2], (before[0][0], 3))
+                self.assertIn("fleet unchanged", payload())
+                self.assertEqual(snapshots(), after)
+
+    def test_attention_history_is_independent_for_same_agent_across_projects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(project, *flags):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reviewer", "session",
+                         "--db", str(db), "--project", project, *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return result.stdout
+
+                payload("labels-fixture")
+                phases = (("labels-fixture", "Where are the labels?"),
+                          ("cards-fixture", "Where are the cards?"))
+                for project, question in phases:
+                    store.event("observation", "writer", project,
+                                {"traversal": True, "q": question}, project=project)
+                    self.assertIn("FLEET ATTENTION (24h):\n  1x :: " + question,
+                                  payload(project))
+
+                for project, _ in phases * 2:
+                    self.assertIn("fleet unchanged", payload(project, "--preview"))
+                    self.assertIn("fleet unchanged", payload(project))
+                rows = store.execute_strict(
+                    "SELECT item_ref, watermark FROM delivery "
+                    "WHERE agent_id='reviewer' AND item_ref LIKE 'attention:%'")
+                self.assertEqual(len(rows), 2)
+                self.assertEqual([ordinal for _, ordinal in rows], [1, 1])
+                for ref, _ in rows:
+                    self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
+
     def test_returning_payload_announces_active_goals_without_reviving_closed_goals(self):
         with tempfile.TemporaryDirectory() as tmp, closing(Store(str(Path(tmp) / "fleet.db"))) as store:
             db = Path(tmp) / "fleet.db"

@@ -75,7 +75,7 @@ def _wrap(body, budget):
 
 
 def _delivered(store, agent):
-    """The agent's delivery ledger as {item_ref: watermark}."""
+    """The agent's delivery ledger as {item_ref: watermark or ordinal}."""
     led = {}
     try:
         for r in store.sql(
@@ -115,20 +115,34 @@ def _mark(store, agent, refs, wm):
     now = time.time()
     for ref in sorted(set(refs)):
         try:
-            # An older composition may finish after a newer one. Keep the
-            # event cursor monotone at the database, without locking renders.
-            store.sql(
-                "INSERT INTO delivery "
-                "(agent_id, item_ref, watermark, delivered_at, state) "
-                "VALUES (?,?,?,?,'emitted') "
-                "ON CONFLICT(agent_id, item_ref) DO UPDATE SET "
-                "watermark=excluded.watermark, "
-                "delivered_at=excluded.delivered_at, "
-                "state=CASE WHEN delivery.used_at IS NOT NULL THEN 'used' "
-                "ELSE 'emitted' END "
-                "WHERE excluded.item_ref != 'wm' "
-                "OR excluded.watermark >= COALESCE(delivery.watermark,0)",
-                (agent, ref, int(wm), now))
+            if ref.startswith("attention:v2:"):
+                # Attention rows use this integer as an emission ordinal, not
+                # as an event cursor. Allocate it in the same SQLite statement
+                # as the upsert so tied or reversed wall clocks cannot order it.
+                scope = ref.rsplit(":", 1)[0] + ":"
+                store.execute_strict(
+                    "INSERT INTO delivery "
+                    "(agent_id, item_ref, watermark, delivered_at, state) "
+                    "SELECT ?, ?, COALESCE(MAX(watermark),0)+1, ?, 'emitted' "
+                    "FROM delivery WHERE agent_id=? AND item_ref LIKE ? "
+                    "ON CONFLICT(agent_id, item_ref) DO UPDATE SET "
+                    "watermark=excluded.watermark, delivered_at=excluded.delivered_at",
+                    (agent, ref, now, agent, scope + "%"))
+            else:
+                # An older composition may finish after a newer one. Keep the
+                # event cursor monotone at the database, without locking renders.
+                store.sql(
+                    "INSERT INTO delivery "
+                    "(agent_id, item_ref, watermark, delivered_at, state) "
+                    "VALUES (?,?,?,?,'emitted') "
+                    "ON CONFLICT(agent_id, item_ref) DO UPDATE SET "
+                    "watermark=excluded.watermark, "
+                    "delivered_at=excluded.delivered_at, "
+                    "state=CASE WHEN delivery.used_at IS NOT NULL THEN 'used' "
+                    "ELSE 'emitted' END "
+                    "WHERE excluded.item_ref != 'wm' "
+                    "OR excluded.watermark >= COALESCE(delivery.watermark,0)",
+                    (agent, ref, int(wm), now))
             got = store.sql(
                 "SELECT 1 FROM delivery WHERE agent_id=? AND item_ref=?",
                 (agent, ref))
@@ -351,12 +365,16 @@ def _candidates(store, led, scoped, sp, project):
                 f"{FB.origin_tag(r[3], r[4], project)}"
                 f"NEW BUILD build:{r[0]} \"{r[1]}\" [{r[2]}]"),
                 False))
-    # attention shifts only: ledger keys the last-delivered snapshot hash
+    # Compare against the last emission for this normalized project, not
+    # the whole recipient history. Unscoped legacy refs cannot be attributed.
     att = FB.attention(store, limit=3, project=project)
     if att:
-        att_ref = "attention:" + hashlib.sha256(
+        scope = "attention:v2:" + hashlib.sha256(project.encode()).hexdigest() + ":"
+        att_ref = scope + hashlib.sha256(
             "\n".join(att).encode("utf-8", "replace")).hexdigest()[:16]
-        if att_ref not in led:
+        last = max((ref for ref in led if ref.startswith(scope)),
+                   key=lambda ref: (led[ref], ref), default=None)
+        if att_ref != last:
             cands.append((att_ref,
                           "FLEET ATTENTION (24h):\n" + "\n".join(att), True))
     return cands
