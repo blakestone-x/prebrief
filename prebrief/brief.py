@@ -98,6 +98,23 @@ def active_build_filter(prefix=""):
     return f"{qualifier}kind='goal' AND {qualifier}status NOT IN ('done','abandoned')"
 
 
+def decision_build_join(project):
+    """Look up a decision's goal using the recipient's normal visibility."""
+    visible, params = scope_clause(project, prefix="g")
+    return (f"LEFT JOIN plan_node g ON g.id=d.scope_root AND g.kind='goal' AND {visible}",
+            params)
+
+
+def decision_scope_tag(scope_root, build_id, build_status):
+    if scope_root is None:
+        return ""
+    if build_id is None:
+        return " [scope: build unavailable]"
+    status = (build_status if build_status in ("done", "abandoned") else
+              "active" if build_status is not None else "status unavailable")
+    return f" [scope: build:{build_id} {status}]"
+
+
 def _overflow(rows):
     """The last column is the scoped total before LIMIT."""
     if rows and rows[0][-1] > len(rows):
@@ -121,7 +138,6 @@ def _full_brief_body(store, project, *, strict=False):
     out = []
     wm = 0
     proj = None if project is None else norm_project(project)
-    scoped, sp = scope_clause(proj)                       # project + shared
     own, op = scope_clause(proj, shared=False)            # project only
     nscoped, nsp = scope_clause(proj, prefix="n")         # goal visibility
     cscoped, csp = scope_clause(proj, prefix="c")         # child visibility
@@ -171,18 +187,21 @@ def _full_brief_body(store, project, *, strict=False):
 
     # -- standing decisions ------------------------------------------------
     with _brief_section("standing decisions", strict):
+        visible, vp = scope_clause(proj, prefix="d")
+        join, jp = decision_build_join(proj)
         decs = read(
-            "SELECT id, subject, substr(COALESCE(choice,''),1,70), "
-            "COALESCE(project,'default'), COALESCE(origin,''), COUNT(*) OVER () FROM decision "
-            f"WHERE status='standing' AND {scoped} "
-            "ORDER BY id DESC LIMIT 5", sp)
+            "SELECT d.id, d.subject, substr(COALESCE(d.choice,''),1,70), "
+            "COALESCE(d.project,'default'), COALESCE(d.origin,''), "
+            "d.scope_root, g.id, g.status, COUNT(*) OVER () "
+            f"FROM decision d {join} WHERE d.status='standing' AND {visible} "
+            "ORDER BY d.id DESC LIMIT 5", jp + vp)
         if decs:
             count = _overflow(decs)
             newest = f"newest {count}" if count else "newest"
             out.append(f"-- STANDING DECISIONS ({newest}) --")
-            for r in decs:
-                out.append(f"  {origin_tag(r[3], r[4], proj)}d{r[0]} "
-                           f"[{r[1]}] {r[2]}")
+            for ident, subject, choice, row_project, origin, root, goal, status, _ in decs:
+                out.append(f"  {origin_tag(row_project, origin, proj)}d{ident} "
+                           f"[{subject}] {choice}{decision_scope_tag(root, goal, status)}")
 
     # -- risk surface: what bites people lately ----------------------------
     with _brief_section("recent tool activity", strict):

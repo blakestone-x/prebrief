@@ -246,6 +246,64 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_handoff_labels_standing_build_scope_without_exposing_hidden_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(*flags):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reviewer", "session",
+                         "--db", str(db), "--project", "receiving", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    return result.stdout
+
+                previous = open_plan(store, "lead", "s", "Old labels", project="receiving")
+                current = open_plan(store, "lead", "s", "Current labels", project="receiving")
+                hidden = open_plan(store, "lead", "s", "Private recipe", project="source")
+                set_plan_status(store, "lead", "s", previous, "done", project="receiving")
+                old = make_decision(store, "lead", "s", "Label color", "red",
+                                    scope_root=previous, project="receiving")
+                new = make_decision(store, "lead", "s", "Label color", "blue",
+                                    scope_root=current, project="receiving")
+                shared = make_decision(store, "lead", "s", "Label color", "green",
+                                       scope_root=hidden, shared=1, project="source")
+                unscoped = make_decision(store, "lead", "s", "Shelf", "top",
+                                         project="receiving")
+                project_events(store)
+                first = payload("--preview")
+                self.assertIn(f"d{old} [Label color] red [scope: build:{previous} done]", first)
+                self.assertIn(f"d{new} [Label color] blue [scope: build:{current} active]", first)
+                self.assertIn(f"[from project:source] d{shared} [Label color] green "
+                              "[scope: build unavailable]", first)
+                self.assertIn(f"d{unscoped} [Shelf] top\n", first)
+                self.assertNotIn(f"build:{hidden}", first)
+                self.assertNotIn("Private recipe", first)
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+                self.assertIn(f"d{old} [Label color] red [scope: build:{previous} done]", payload())
+
+                added = make_decision(store, "lead", "s", "Label tape", "paper",
+                                      scope_root=current, project="receiving")
+                project_events(store)
+                loud_source = "studio-" + "s" * 57
+                long_goal = open_plan(store, "lead", "s", "Shared long title",
+                                      project=loud_source, shared=1)
+                long_decision = make_decision(
+                    store, "lead", "s", "t" * 120, "c" * 70, binds="b" * 60,
+                    scope_root=long_goal, origin="o" * 63, project=loud_source, shared=1)
+                project_events(store)
+                delta = payload("--preview")
+                self.assertIn(f"[scope: build:{current} active] "
+                              f"NEW DECISION d{added} [Label tape] paper", delta)
+                line = next(ln for ln in delta.splitlines()
+                            if f"NEW DECISION d{long_decision} " in ln)
+                self.assertTrue(line.startswith(f"[scope: build:{long_goal} active] "))
+                self.assertTrue(line.endswith("..."))
+
     def test_task_inline_discloses_scoped_row_caps_without_consuming_delivery(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "fleet.db"

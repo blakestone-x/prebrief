@@ -405,15 +405,20 @@ def _candidates(store, led, scoped, sp, project):
     """
     cands = []
     # standing decisions this agent has never been told (own + shared only)
+    visible, vp = scope_clause(project, prefix="d")
+    join, jp = FB.decision_build_join(project)
     for r in store.sql(
-            "SELECT id, subject, substr(COALESCE(choice,''),1,70), "
-            "substr(COALESCE(binds,''),1,60), COALESCE(project,'default'), "
-            "COALESCE(origin,'') FROM decision "
-            f"WHERE status='standing' AND {scoped} ORDER BY id", sp):
+            "SELECT d.id, d.subject, substr(COALESCE(d.choice,''),1,70), "
+            "substr(COALESCE(d.binds,''),1,60), COALESCE(d.project,'default'), "
+            "COALESCE(d.origin,''), d.scope_root, g.id, g.status "
+            f"FROM decision d {join} WHERE d.status='standing' AND {visible} "
+            "ORDER BY d.id", jp + vp):
         ref = f"decision:{r[0]}"
         if ref not in led:
+            scope = FB.decision_scope_tag(*r[6:9]).strip()
+            prefix = f"{scope} " if scope else ""
             cands.append((ref, _cap(
-                f"{FB.origin_tag(r[4], r[5], project)}"
+                f"{prefix}{FB.origin_tag(r[4], r[5], project)}"
                 f"NEW DECISION d{r[0]} [{r[1]}] {r[2]} (binds: {r[3]})"),
                 False))
     # Active builds not yet sent (own + shared). Completions still arrive

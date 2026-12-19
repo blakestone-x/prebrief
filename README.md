@@ -214,6 +214,10 @@ Project totals include explicitly shared rows from other projects. On a busy
 fleet, the brief marks omitted lines and keeps its complete traversal guide
 within the character budget. First contact remains retryable if its budget
 cannot fit that guide.
+Build-scoped decisions keep their own standing status and identify the
+visible build as active, done, or abandoned. If the build is not visible or
+not present, the receipt labels the decision build-scoped without naming
+its build. A finished build does not automatically supersede its decisions.
 
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if
