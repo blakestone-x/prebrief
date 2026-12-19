@@ -74,16 +74,25 @@ def _wrap(body, budget):
     return f"{TRUST_HEADER}\n{body}\n{TRUST_FOOTER}"
 
 
-def _delivered(store, agent):
+class _DeliveryLedgerUnavailable(RuntimeError):
+    def __init__(self):
+        super().__init__("could not read the recipient delivery ledger; "
+                         "check the database or use a known-good backup")
+
+
+def _delivered(store, agent, *, strict=False):
     """The agent's delivery ledger as {item_ref: watermark or ordinal}."""
     led = {}
     try:
-        for r in store.sql(
-                "SELECT item_ref, watermark FROM delivery WHERE agent_id=?",
-                (agent,)):
-            led[str(r[0])] = int(r[1] or 0)
+        read = store.execute_strict if strict else store.sql
+        for ref, value in read("SELECT item_ref, watermark FROM delivery WHERE agent_id=?",
+                               (agent,)):
+            if strict and value is not None and (type(value) is not int or value < 0):
+                raise ValueError("invalid delivery watermark")
+            led[str(ref)] = int(value or 0)
     except Exception:
-        pass
+        if strict:
+            raise _DeliveryLedgerUnavailable() from None
     return led
 
 
@@ -204,14 +213,16 @@ def _inline_build(store, task, project=None):
 
 
 def compose(store, agent_id, session, role="builder", task="",
-            project=DEFAULT_PROJECT, *, preview=False):
-    """Compose the injection payload for one agent. Never raises.
+            project=DEFAULT_PROJECT, *, preview=False, strict_preview=False):
+    """Compose the injection payload for one agent. Normally fails open.
 
     `project` is the caller's tenant. Pass None to derive it from the agent's
     registration (awareness.project); it never widens to 'everything'.
     Set preview=True to inspect the deterministic payload without marking
     delivery, advancing the watermark, or calling the optional curator.
+    With strict_preview=True, a preview propagates ledger read failures.
     """
+    strict_ledger = preview and strict_preview
     try:
         if project is None:
             try:
@@ -219,7 +230,11 @@ def compose(store, agent_id, session, role="builder", task="",
             except Exception:
                 project = DEFAULT_PROJECT
         return _compose(store, agent_id, session, role, task,
-                        norm_project(project), preview=preview)
+                        norm_project(project), preview=preview, strict_ledger=strict_ledger)
+    except _DeliveryLedgerUnavailable:
+        if strict_ledger:
+            raise
+        return ""
     except Exception:
         return ""
 
@@ -287,10 +302,10 @@ def _recorded(text, ev_lines, cands, since):
     return refs, wm
 
 
-def _compose(store, agent_id, session, role, task, project, *, preview):
+def _compose(store, agent_id, session, role, task, project, *, preview, strict_ledger=False):
     scoped, sp = scope_clause(project)              # project rows + shared rows
     own, op = scope_clause(project, shared=False)   # project rows only
-    led = _delivered(store, agent_id)
+    led = _delivered(store, agent_id, strict=strict_ledger)
     rows = store.sql(
         f"SELECT COALESCE(MAX(id),0) FROM events WHERE {own}", op)
     wm_now = int(rows[0][0]) if rows else 0

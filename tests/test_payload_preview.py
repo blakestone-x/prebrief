@@ -40,6 +40,49 @@ class PayloadPreview(unittest.TestCase):
             self.assertEqual(legacy.read_bytes(), before)
             self.assertFalse(fallback.exists())
 
+    def test_cli_preview_fails_on_invalid_recipient_watermark_without_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def preview(agent):
+                    return subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", agent, "session",
+                         "--db", str(db), "--project", "example", "--preview"],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+
+                compose(store, "reviewer", "session", project="example")
+                before = preview("reviewer")
+                self.assertEqual(before.returncode, 0, before.stderr)
+                self.assertIn("fleet unchanged", before.stdout)
+                for damaged in ("not-a-watermark", 1.5, -1):
+                    with self.subTest(damaged=damaged):
+                        store.execute_strict(
+                            "UPDATE delivery SET watermark=? WHERE agent_id=? AND item_ref='wm'",
+                            (damaged, "reviewer"))
+                        ledger = store.execute_strict("SELECT * FROM delivery")
+                        bad = preview("reviewer")
+                        self.assertEqual(bad.returncode, 1, bad)
+                        self.assertEqual(bad.stdout, "")
+                        self.assertIn("could not read the recipient delivery ledger", bad.stderr)
+                        self.assertNotIn("Traceback", bad.stderr)
+                        self.assertNotIn(str(damaged), bad.stderr)
+                        other = preview("new-reader")
+                        self.assertEqual(other.returncode, 0, other.stderr)
+                        self.assertIn("FLEET BRIEF", other.stdout)
+                        self.assertEqual(store.execute_strict("SELECT * FROM delivery"), ledger)
+
+    def test_strict_preview_does_not_propagate_unrelated_compose_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with closing(Store(str(Path(tmp) / "fleet.db"))) as store:
+                with patch("prebrief.inject._compose", side_effect=RuntimeError("incidental detail")):
+                    self.assertEqual(
+                        compose(store, "reviewer", "session", preview=True, strict_preview=True),
+                        "",
+                    )
+
     def test_empty_db_override_never_consumes_configured_store_delivery(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "configured.db"

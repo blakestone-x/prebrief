@@ -283,7 +283,9 @@ prebrief payload billing:reviewer:context-1 review-session --project billing --t
 Use an existing store with projected data. The CLI preview opens one read-only
 snapshot, including committed WAL data. A missing store or missing schema
 columns cause a nonzero exit instead of creating or migrating the database.
-SQLite may still create WAL sidecars. `--preview` (or `compose(..., preview=True)`
+The CLI also rejects an unreadable recipient delivery ledger or an invalid
+stored watermark rather than presenting a misleading preview. SQLite may
+still create WAL sidecars. `--preview` (or `compose(..., preview=True)`
 in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
 can differ. Without `--preview`, printing a payload records delivery.

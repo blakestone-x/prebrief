@@ -235,7 +235,8 @@ def cmd_payload(args):
             raise RuntimeError("incomplete store schema; run prebrief doctor")
         print(inject.compose(store, args.agent, args.session,
                              role=args.role, task=args.task,
-                             project=args.project, preview=args.preview))
+                             project=args.project, preview=args.preview,
+                             strict_preview=args.preview))
     finally:
         store.close()
 
