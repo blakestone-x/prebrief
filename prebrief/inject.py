@@ -189,21 +189,33 @@ def _inline_build(store, task, project=None):
                 continue
             tag = FB.origin_tag(gproj, gorigin, project)
             lines = [f"\n-- YOUR BUILD ({tag}matched '{title}') --"]
-            for r in store.sql(
-                    "SELECT id, kind, title, status, COALESCE(owner,''), "
-                    "COALESCE(project,'default'), COALESCE(origin,'') "
-                    f"FROM plan_node WHERE (root_id=? OR id=?) AND {scoped} "
-                    "ORDER BY id LIMIT 12", (gid, gid) + sp):
+            node_cap, decision_cap = 12, 6
+            nodes = store.sql(
+                "SELECT id, kind, title, status, COALESCE(owner,''), "
+                "COALESCE(project,'default'), COALESCE(origin,''), COUNT(*) OVER () "
+                f"FROM plan_node WHERE (root_id=? OR id=?) AND {scoped} "
+                "ORDER BY id LIMIT ?", (gid, gid) + sp + (node_cap,))
+            decisions = store.sql(
+                "SELECT id, subject, substr(COALESCE(choice,''),1,100), "
+                "substr(COALESCE(binds,''),1,60), "
+                "COALESCE(project,'default'), COALESCE(origin,''), COUNT(*) OVER () "
+                "FROM decision "
+                f"WHERE scope_root=? AND status='standing' AND {scoped} "
+                "ORDER BY id LIMIT ?", (gid,) + sp + (decision_cap,))
+            # Do not claim this many rows reached the final payload: the
+            # whole-brief budget can still reduce the inline tail.
+            limits = []
+            if nodes and nodes[0][-1] > node_cap:
+                limits.append(f"{nodes[0][-1]} plan rows (cap {node_cap})")
+            if decisions and decisions[0][-1] > decision_cap:
+                limits.append(f"{decisions[0][-1]} standing decisions (cap {decision_cap})")
+            if limits:
+                lines.append("  Inline limits: " + "; ".join(limits) + ".")
+            for r in nodes:
                 own = f" @{r[4]}" if r[4] else ""
                 lines.append(f"  {FB.origin_tag(r[5], r[6], project)}"
                              f"[node:{r[0]}/{r[1]}] {r[2]} [{r[3]}]{own}")
-            for r in store.sql(
-                    "SELECT id, subject, substr(COALESCE(choice,''),1,100), "
-                    "substr(COALESCE(binds,''),1,60), "
-                    "COALESCE(project,'default'), COALESCE(origin,'') "
-                    "FROM decision "
-                    f"WHERE scope_root=? AND status='standing' AND {scoped} "
-                    "LIMIT 6", (gid,) + sp):
+            for r in decisions:
                 lines.append(f"  {FB.origin_tag(r[4], r[5], project)}"
                              f"[decision:{r[0]}] [{r[1]}] {r[2]} (binds: {r[3]})")
             chunks.append("\n".join(lines))

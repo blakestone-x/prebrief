@@ -341,8 +341,11 @@ the same explicit label.
 
 The adapter captures session starts/stops, tool names, paths, and a heuristic
 tool-error flag. Task-aware build inlining is available when the Python API
-receives a task on first contact; the hook's initial session brief has no task. It does not infer every plan or
-decision from arbitrary tool output. Verify that your client loads the hooks
+receives a task on first contact (for example, `payload --task`); the hook's
+initial session brief has no task. When the visible build exceeds the inline
+row or decision cap, the matched block reports its scoped total and cap. The
+overall payload budget can still trim the block. The adapter does not infer
+every plan or decision from arbitrary tool output. Verify that your client loads the hooks
 and receives context; installed settings alone do not prove live delivery.
 See the [Claude Code hook reference](https://code.claude.com/docs/en/hooks).
 

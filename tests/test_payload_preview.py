@@ -246,6 +246,57 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_task_inline_discloses_scoped_row_caps_without_consuming_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def preview(task):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reviewer", "session",
+                         "--db", str(db), "--project", "receiving", "--task", task, "--preview"],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    return result.stdout
+
+                goal = open_plan(store, "lead", "s", "Glaze recipe handoff",
+                                 project="source", shared=1)
+                steps = [
+                    open_plan(store, "lead", "s", f"Public step {i}",
+                              kind="step", root_id=goal, project="source", shared=1)
+                    for i in range(13)
+                ]
+                open_plan(store, "lead", "s", "Hidden step", kind="step", root_id=goal,
+                          project="source")
+                rules = [
+                    make_decision(store, "lead", "s", f"Public rule {i}", "follow",
+                                  scope_root=goal, project="source", shared=1)
+                    for i in range(7)
+                ]
+                make_decision(store, "lead", "s", "Hidden decision", "internal",
+                              scope_root=goal, project="source")
+                open_plan(store, "lead", "s", "Envelope check", project="receiving")
+                project_events(store)
+
+                text = preview("Glaze")
+                self.assertIn("YOUR BUILD ([from project:source] matched 'Glaze recipe handoff')",
+                              text)
+                self.assertIn("Inline limits: 14 plan rows (cap 12); "
+                              "7 standing decisions (cap 6).", text)
+                self.assertIn(f"[node:{steps[10]}/step]", text)
+                self.assertNotIn(f"[node:{steps[11]}/step]", text)
+                self.assertIn(f"[decision:{rules[5]}]", text)
+                self.assertNotIn(f"[decision:{rules[6]}]", text)
+                self.assertNotIn("Hidden step", text)
+                self.assertNotIn("Hidden decision", text)
+                small = preview("Envelope")
+                self.assertIn("YOUR BUILD", small)
+                self.assertNotIn("Inline limits:", small)
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+
     def test_cli_output_failure_leaves_first_contact_and_delta_retryable(self):
         # Portable stdout fault at the real CLI's flush boundary.
         fail_flush = """
