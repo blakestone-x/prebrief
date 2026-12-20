@@ -287,6 +287,41 @@ class PayloadPreview(unittest.TestCase):
                 for ref, _ in rows:
                     self.assertRegex(ref, r"^attention:v2:[0-9a-f]{64}:[0-9a-f]{16}$")
 
+    def test_first_handoff_distinguishes_goal_status_from_child_totals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                block = open_plan(store, "lead", "s", "Print handouts", project="demo")
+                opened = open_plan(store, "lead", "s", "Pack handouts", project="demo")
+                claimed = open_plan(store, "lead", "s", "Check labels", project="demo")
+                done = open_plan(store, "lead", "s", "Choose paper", project="demo")
+                for goal, title in ((block, "Queue printer"), (opened, "Find cartons")):
+                    open_plan(store, "lead", "s", title, kind="step",
+                              root_id=goal, project="demo")
+                set_plan_status(store, "lead", "s", block, "block", project="demo")
+                set_plan_status(store, "lead", "s", claimed, "claim", project="demo")
+                set_plan_status(store, "lead", "s", done, "done", project="demo")
+                project_events(store)
+                for command in (("brief",), ("payload", "reader", "s", "--preview")):
+                    with self.subTest(command=command):
+                        result = subprocess.run(
+                            [sys.executable, "-m", "prebrief", *command, "--db", str(db),
+                             "--project", "demo"],
+                            cwd=Path(__file__).resolve().parents[1],
+                            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                            capture_output=True, encoding="utf-8", timeout=10,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        totals = "open=1 done=0 claimed=0 blocked=0"
+                        self.assertIn(f'build:{block} "Print handouts" {totals} goal=blocked',
+                                      result.stdout)
+                        self.assertIn(f'build:{opened} "Pack handouts" {totals} goal=open',
+                                      result.stdout)
+                        self.assertIn(f'build:{claimed} "Check labels" open=0 done=0 '
+                                      'claimed=0 blocked=0 goal=claimed', result.stdout)
+                        self.assertNotIn(f'build:{done} "Choose paper"', result.stdout)
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+
     def test_task_inline_goal_counts_as_emitted_only_if_its_line_fits(self):
         tiny = """
 import sys

@@ -167,7 +167,7 @@ def _full_brief_body(store, project, *, strict=False):
     # -- active builds: open plan state ------------------------------------
     with _brief_section("active builds", strict):
         builds = read(
-            "SELECT n.id, n.title, "
+            "SELECT n.id, n.title, n.status, "
             "SUM(CASE WHEN c.status='open' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN c.status='done' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN c.status='claimed' THEN 1 ELSE 0 END), "
@@ -176,14 +176,14 @@ def _full_brief_body(store, project, *, strict=False):
             # Scope the join, not the WHERE: keep visible goals with no visible children.
             f"FROM plan_node n LEFT JOIN plan_node c ON c.root_id = n.id AND {cscoped} "
             f"WHERE {active_build_filter('n')} AND {nscoped} "
-            "GROUP BY n.id, n.title ORDER BY n.id DESC LIMIT 5", csp + nsp)
+            "GROUP BY n.id, n.title, n.status ORDER BY n.id DESC LIMIT 5", csp + nsp)
         count = _overflow(builds)
         out.append(f"\n-- ACTIVE BUILDS ({count}) --" if count else "\n-- ACTIVE BUILDS --")
-        for ident, title, opened, done, claimed, blocked, row_project, origin, _ in builds:
+        for ident, title, status, opened, done, claimed, blocked, row_project, origin, _ in builds:
             tag = origin_tag(row_project, origin, proj)
             out.append(
                 f'  {tag}build:{ident} "{title}" open={opened} done={done} '
-                f'claimed={claimed} blocked={blocked}')
+                f'claimed={claimed} blocked={blocked} goal={_line_head(status, 40) or "unknown"}')
 
     # -- standing decisions ------------------------------------------------
     with _brief_section("standing decisions", strict):

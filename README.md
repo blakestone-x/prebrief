@@ -241,6 +241,8 @@ A returning recipient that already received a foreign shared decision gets
 one explicit retirement notice if its still-shared row is later superseded.
 The notice does not expose the source event, reason, or no-longer-visible
 decisions. A first-contact brief doesn't replay old retirements.
+Active build rows show the goal's own status (`goal=...`) separately from
+the counts of visible steps. A blocked goal can still have open steps.
 
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if
