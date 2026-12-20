@@ -243,6 +243,11 @@ The notice does not expose the source event, reason, or no-longer-visible
 decisions. A first-contact brief doesn't replay old retirements.
 Active build rows show the goal's own status (`goal=...`) separately from
 the counts of visible steps. A blocked goal can still have open steps.
+The operator's `prebrief brief` labels pending projections from the same
+read snapshot as its advice. The watermark is the event-log tail in scope,
+not proof that those events have been applied. A project-scoped brief
+counts only its own pending events; shared rows may still lag other
+projects. If progress cannot be checked, the brief labels it unavailable.
 
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if

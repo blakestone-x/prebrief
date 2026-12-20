@@ -132,7 +132,7 @@ def _brief_section(label, strict):
             raise RuntimeError(f"could not read {label}; run prebrief doctor") from None
 
 
-def _full_brief_body(store, project, *, strict=False):
+def _full_brief_body(store, project, *, strict=False, projection_note=None):
     """Render data, failing open for agents but not for operator reads."""
     read = store.execute_strict if strict else store.sql
     out = []
@@ -149,7 +149,8 @@ def _full_brief_body(store, project, *, strict=False):
     if proj is not None:
         out.append(f"Scope: project '{proj}' (plus rows other projects "
                    f"explicitly shared, tagged [from project:X]).")
-    out.append("Freshness: rows below are live projections, not curated text; "
+    out.append(projection_note if projection_note is not None else
+               "Freshness: rows below are live projections, not curated text; "
                "regenerate via prebrief.brief.full_brief.")
 
     # -- presence: who is alive and what they hold -------------------------
@@ -232,9 +233,9 @@ def _full_brief_body(store, project, *, strict=False):
     return "\n".join(out), wm
 
 
-def _bounded_first_contact(store, project, budget, inline="", *, strict=False):
+def _bounded_first_contact(store, project, budget, inline="", *, strict=False, projection_note=None):
     """Return fitted text, watermark, manual presence and surviving inline length."""
-    body, wm = _full_brief_body(store, project, strict=strict)
+    body, wm = _full_brief_body(store, project, strict=strict, projection_note=projection_note)
     manual = "\n" + _manual(project)
     complete = body + manual + inline
     if len(complete) <= budget:
@@ -253,9 +254,10 @@ def _bounded_first_contact(store, project, budget, inline="", *, strict=False):
     return fitted, wm, bool(suffix), max(0, len(prefix) - len(body))
 
 
-def full_brief(store, project=None, *, strict=False):
+def full_brief(store, project=None, *, strict=False, projection_note=None):
     """Render the full fleet brief. Strict operator reads reject failed sections."""
-    text, wm, _, _ = _bounded_first_contact(store, project, BUDGET_CHARS, strict=strict)
+    text, wm, _, _ = _bounded_first_contact(
+        store, project, BUDGET_CHARS, strict=strict, projection_note=projection_note)
     return text, wm
 
 

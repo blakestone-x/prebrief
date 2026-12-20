@@ -220,7 +220,23 @@ def cmd_brief(args):
     try:
         if missing_columns(store):
             raise RuntimeError("incomplete store schema; run prebrief doctor")
-        text, wm = brief.full_brief(store, project=args.project, strict=True)
+        # Progress and rendered rows are read within one SQLite snapshot.
+        try:
+            _, pending = _projection_progress(store, args.project)
+        except Exception:
+            progress = "Projection freshness unavailable; projected rows can be stale. Run prebrief doctor."
+        else:
+            scope = " in this project" if args.project is not None else ""
+            if pending:
+                noun = "event" if pending == 1 else "events"
+                progress = f"Projection lag: {pending} {noun} pending{scope}; projected rows can be stale."
+            else:
+                progress = f"No events pending projection{scope}."
+        if args.project is not None:
+            progress += " Shared projections may lag events from other projects."
+        progress += " Watermark describes the event log, not projection progress."
+        text, wm = brief.full_brief(store, project=args.project, strict=True,
+                                    projection_note=progress)
     finally:
         store.close()
     print(text)
@@ -359,10 +375,10 @@ def _assess_stats(store, *, counts_only=False, now=None):
     return s
 
 
-def _stats_snapshot_info(store, now):
-    """Report progress without creating state or inferring counts from ID gaps."""
-    from datetime import datetime, timezone
+def _projection_progress(store, project=None):
+    """Count actual pending events in this scope, without exposing peers' log positions."""
     from prebrief.projector import _cursor_in_gap, _cursor_value
+    from prebrief.store import norm_project, scope_clause
 
     query = store.execute_strict
     head = query("SELECT COALESCE(MAX(id),0) FROM events")[0][0]
@@ -371,7 +387,17 @@ def _stats_snapshot_info(store, now):
         "SELECT last_event_id FROM projector_state WHERE id=1")) if has_state else 0
     if cursor > head or _cursor_in_gap(query, cursor, head):
         raise ValueError("projector cursor does not match the event log; run prebrief doctor")
-    pending = query("SELECT COUNT(*) FROM events WHERE id > ?", (cursor,))[0][0]
+    scope, params = scope_clause(None if project is None else norm_project(project), shared=False)
+    pending = query(f"SELECT COUNT(*) FROM events WHERE id > ? AND {scope}",
+                    (cursor,) + params)[0][0]
+    return cursor, pending
+
+
+def _stats_snapshot_info(store, now):
+    """Report progress without creating state or inferring counts from ID gaps."""
+    from datetime import datetime, timezone
+
+    cursor, pending = _projection_progress(store)
     return {
         "sampled_at_utc": datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"),
         "projector_cursor": cursor,

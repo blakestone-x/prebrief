@@ -11,7 +11,8 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from prebrief import Store, make_decision, open_plan, project_events, set_plan_status
+from prebrief import (Store, make_decision, open_plan, project_events, set_plan_status,
+                      supersede_decision)
 from prebrief.brief import BUDGET_CHARS
 from prebrief.client import register, traverse
 from prebrief.inject import BUDGET, TRUST_FOOTER
@@ -259,6 +260,67 @@ class BriefCLI(unittest.TestCase):
         self.assertIn("billing-only", result.stdout)
         self.assertIn("docs-only", result.stdout)
         self.assertIn("(watermark 2)", result.stderr)
+
+    def test_operator_brief_labels_pending_projection_without_leaking_other_projects(self):
+        source = self.root / "source-fleet.db"
+        db = self.root / "saved-fleet.db"
+        with closing(Store(str(source))) as store:
+            decision = make_decision(store, "lead", "s", "Card stock", "Heavy",
+                                     project="print", shared=1)
+            project_events(store)
+            store.event("observation", "other-lead", "s",
+                        {"status": "unrelated"}, project="private-project")
+            retirement = supersede_decision(store, "lead", "s", decision,
+                                            reason="private reason", project="print")
+
+        def backup(dest):
+            result = subprocess.run(
+                [sys.executable, "-m", "prebrief", "backup", str(dest), "--db", str(source)],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        backup(db)
+        before = db.read_bytes()
+        global_brief = self.brief("--db", str(db))
+        own_brief = self.brief("--db", str(db), "--project", "print")
+        peer_brief = self.brief("--db", str(db), "--project", "review")
+        for result in (global_brief, own_brief, peer_brief):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("[Card stock] Heavy", result.stdout, "projection was not folded yet")
+            self.assertNotIn("private-project", result.stdout)
+            self.assertNotIn("private reason", result.stdout)
+        self.assertIn("Projection lag: 2 events pending", global_brief.stdout)
+        self.assertIn("Projection lag: 1 event pending in this project", own_brief.stdout)
+        self.assertIn(f"(watermark {retirement})", own_brief.stderr)
+        self.assertIn("No events pending projection in this project", peer_brief.stdout)
+        self.assertIn("Shared projections may lag events from other projects.", peer_brief.stdout)
+        self.assertNotIn("Projection lag:", peer_brief.stdout)
+        self.assertEqual(db.read_bytes(), before)
+        self.assertFalse(list(self.root.glob("saved-fleet.db-*")))
+
+        with closing(Store(str(source))) as store:
+            project_events(store)
+        next_backup = self.root / "projected-fleet.db"
+        backup(next_backup)
+        current = self.brief("--db", str(next_backup), "--project", "print")
+        self.assertNotIn("[Card stock] Heavy", current.stdout)
+        self.assertNotIn("Projection lag:", current.stdout)
+
+    def test_invalid_projector_cursor_warns_without_reporting_zero_or_writing(self):
+        db = self.root / "unknown.db"
+        with closing(Store(str(db))) as store:
+            make_decision(store, "lead", "s", "Card stock", "Heavy", project="print")
+            project_events(store)
+            store.execute_strict("UPDATE projector_state SET last_event_id=99")
+        before = db.read_bytes()
+        result = self.brief("--db", str(db), "--project", "print")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Projection freshness unavailable", result.stdout)
+        self.assertIn("[Card stock] Heavy", result.stdout)
+        self.assertNotIn("No events pending", result.stdout)
+        self.assertNotIn("99", result.stderr)
+        self.assertEqual(db.read_bytes(), before)
 
     def test_active_build_shows_claimed_and_blocked_work(self):
         db = self.root / "plans.db"
