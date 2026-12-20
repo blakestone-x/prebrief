@@ -327,8 +327,11 @@ stored watermark rather than presenting a misleading preview. SQLite may
 still create WAL sidecars. `--preview` (or `compose(..., preview=True)`
 in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
-can differ. Without `--preview`, the CLI records delivery only after writing
-and flushing stdout. If stdout fails, retry the same payload command.
+can differ. Without `--preview`, the CLI requires an existing database with
+a compatible Prebrief event log. It does not initialize a missing or unrelated
+database. To set up a new store, run `prebrief init --db path/to/store.db` first.
+Recording may migrate a supported older store; the preview never migrates it.
+The CLI records delivery only after writing and flushing stdout. If stdout fails, retry the same payload command.
 Always check the command's exit status, even when stdout contains a payload.
 If delivery recording is incomplete after output has flushed, the CLI exits
 nonzero. Some ledger rows may already be saved, and a retry may repeat

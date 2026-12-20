@@ -269,11 +269,12 @@ def default_db_path():
 class Store:
     """SQLite-backed substrate. All methods fail open."""
 
-    def __init__(self, path=None, *, read_only=False, require_event_log=False):
+    def __init__(self, path=None, *, read_only=False, require_event_log=False,
+                 require_event_payload=False):
         self.path = path or default_db_path()
         self._conn = None
         try:
-            if read_only or require_event_log:
+            if read_only or require_event_log or require_event_payload:
                 from pathlib import Path
                 if path == "":
                     raise ValueError("empty database path")
@@ -292,9 +293,12 @@ class Store:
                     self._conn.execute("BEGIN")
                     self._conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
                     return
-                # Stable across legacy schemas; the projector validates the
-                # replay payload itself before resetting any projections.
-                self._conn.execute("SELECT id, hash, ts, kind, actor, session FROM events LIMIT 0")
+                # Stable columns across legacy schemas. A recording payload
+                # must also see its body column before any setup/migration.
+                columns = "id, hash, ts, kind, actor, session"
+                if require_event_payload:
+                    columns += ", payload"
+                self._conn.execute(f"SELECT {columns} FROM events LIMIT 0")
             else:
                 d = os.path.dirname(os.path.abspath(self.path))
                 if d:

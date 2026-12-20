@@ -16,8 +16,8 @@ Subcommands:
                                            log (proves they are derived)
 
 Stdlib only. Capture-oriented commands fail open with a stderr note.
-Init, enroll, doctor, backup, brief, stats, assess, project, rebuild and payload --preview
-return nonzero on command errors.
+Explicit setup, inspection, replay and payload commands return nonzero on
+command errors; this does not change the separate fail-open capture hook.
 """
 import argparse
 import json
@@ -250,11 +250,21 @@ def cmd_payload(args):
     if args.db == "":
         print("prebrief payload: empty database path", file=sys.stderr)
         return 1
-    # Inspect one snapshot, never bootstrap or migrate a preview target.
-    store = Store(args.db, read_only=True) if args.preview else _store(args.db)
+    # Inspect one snapshot for preview. Recording may migrate a supported
+    # event store, but must never create one at a typo or in an unrelated DB.
+    store = Store(args.db, read_only=args.preview, require_event_payload=not args.preview)
     try:
-        if args.preview and missing_columns(store):
-            raise RuntimeError("incomplete store schema; run prebrief doctor")
+        if args.preview:
+            if missing_columns(store):
+                raise RuntimeError("incomplete store schema; run prebrief doctor")
+        else:
+            try:
+                incomplete = missing_columns(store)
+            except RuntimeError:
+                raise RuntimeError("recording requires an existing Prebrief event store; "
+                                   "check --db or run prebrief init for a new store") from None
+            if incomplete:
+                raise RuntimeError("incomplete store schema; run prebrief doctor")
         try:
             inject.compose(store, args.agent, args.session,
                            role=args.role, task=args.task,
@@ -604,11 +614,12 @@ def main(argv=None):
 
     p = sub.add_parser(
         "payload", help="print the composed injection payload",
-        description="Check the exit status: stdout may already contain the payload "
+        description="Requires an existing Prebrief event store; use prebrief init to set up a new one. "
+                    "Check the exit status: stdout may already contain the payload "
                     "if subsequent delivery recording fails.")
     p.add_argument("agent")
     p.add_argument("session")
-    p.add_argument("--db", default=None, help="store path override")
+    p.add_argument("--db", default=None, help="existing Prebrief store path override")
     p.add_argument("--preview", action="store_true",
                    help="inspect an existing store read-only without delivery or model curation")
     p.add_argument("--role", default="builder")
@@ -652,9 +663,8 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        if args.cmd == "payload" and args.preview:
-            return 1
-        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats", "assess", "project", "rebuild") else 0
+        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats",
+                                 "assess", "project", "rebuild", "payload") else 0
     return int(result or 0)
 
 
