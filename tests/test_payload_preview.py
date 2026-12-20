@@ -83,6 +83,47 @@ class PayloadPreview(unittest.TestCase):
                         "",
                     )
 
+    def test_explicit_blank_project_fails_before_scope_fallback_or_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            missing = Path(tmp) / "unexpected.db"
+            with closing(Store(str(db))) as store:
+                def run(*args):
+                    return subprocess.run(
+                        [sys.executable, "-m", "prebrief", *args],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+
+                for project in ("", " \t ", "\u00a0"):
+                    for command in (("brief",), ("payload", "reader", "s", "--preview"),
+                                    ("payload", "reader", "s")):
+                        with self.subTest(project=project, command=command):
+                            result = run(*command, "--db", str(db), "--project", project)
+                            self.assertEqual(result.returncode, 2, result)
+                            self.assertEqual(result.stdout, "")
+                            self.assertIn("--project: project label cannot be blank", result.stderr)
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+                self.assertEqual(run("payload", "reader", "s", "--db", str(missing),
+                                     "--project", "").returncode, 2)
+                self.assertFalse(missing.exists())
+
+                for flags in ((), ("--project", "default")):
+                    preview = run("payload", "reader", "s", "--preview", "--db", str(db), *flags)
+                    self.assertEqual(preview.returncode, 0, preview.stderr)
+                    self.assertIn("Scope: project 'default'", preview.stdout)
+                operator = run("brief", "--db", str(db))
+                scoped = run("brief", "--db", str(db), "--project", "default")
+                self.assertEqual(operator.returncode, 0, operator.stderr)
+                self.assertEqual(scoped.returncode, 0, scoped.stderr)
+                self.assertIn("operator view", operator.stdout)
+                self.assertIn("Scope: project 'default'", scoped.stdout)
+                self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
+                actual = run("payload", "reader", "s", "--db", str(db))
+                self.assertEqual(actual.returncode, 0, actual.stderr)
+                self.assertTrue(store.execute_strict("SELECT * FROM delivery"))
+
     def test_empty_db_override_never_consumes_configured_store_delivery(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "configured.db"

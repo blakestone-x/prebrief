@@ -307,6 +307,11 @@ pending updates, use the same agent ID and project as the recipient:
 prebrief payload billing:reviewer:context-1 review-session --project billing --task "billing export" --db scratch.db --preview
 ```
 
+An explicitly blank `--project` is rejected by both `brief` and `payload`
+before either reads or writes a database. Omitting the flag has the existing
+meaning: all projects for the operator's `brief`, and the `default` project for
+`payload`. Use `--project default` to deliberately select that project.
+
 Use an existing store with projected data. The CLI preview opens one read-only
 snapshot, including committed WAL data. A missing store or missing schema
 columns cause a nonzero exit instead of creating or migrating the database.

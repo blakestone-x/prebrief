@@ -205,6 +205,12 @@ def cmd_doctor(args):
     return code
 
 
+def _project_argument(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("project label cannot be blank")
+    return value
+
+
 def cmd_brief(args):
     from prebrief import brief
     # No --project = the operator view (every tenant). Agents never get this
@@ -561,7 +567,7 @@ def main(argv=None):
 
     p = sub.add_parser("brief", help="read a fleet brief from an existing store")
     p.add_argument("--db", help="store to inspect read-only (default: configured store)")
-    p.add_argument("--project", default=None,
+    p.add_argument("--project", type=_project_argument, default=None,
                    help="scope to one project (default: all — operator view)")
     p.set_defaults(fn=cmd_brief)
 
@@ -573,7 +579,7 @@ def main(argv=None):
                    help="inspect an existing store read-only without delivery or model curation")
     p.add_argument("--role", default="builder")
     p.add_argument("--task", default="")
-    p.add_argument("--project", default="default",
+    p.add_argument("--project", type=_project_argument, default="default",
                    help="tenant this payload is composed for")
     p.set_defaults(fn=cmd_payload)
 
