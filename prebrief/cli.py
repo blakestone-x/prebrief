@@ -244,7 +244,12 @@ def cmd_payload(args):
                            role=args.role, task=args.task,
                            project=args.project, preview=args.preview,
                            strict_preview=args.preview,
-                           emit=lambda text: print(text, flush=True))
+                           emit=lambda text: print(text, flush=True),
+                           strict_delivery=not args.preview)
+        except inject.DeliveryRecordIncomplete as exc:
+            print(f"prebrief payload: payload was emitted but {exc}; "
+                  "check the database before retrying", file=sys.stderr)
+            return 1
         except (OSError, UnicodeError):
             print("prebrief payload: could not write stdout; delivery was not recorded",
                   file=sys.stderr)
@@ -571,7 +576,10 @@ def main(argv=None):
                    help="scope to one project (default: all — operator view)")
     p.set_defaults(fn=cmd_brief)
 
-    p = sub.add_parser("payload", help="print the composed injection payload")
+    p = sub.add_parser(
+        "payload", help="print the composed injection payload",
+        description="Check the exit status: stdout may already contain the payload "
+                    "if subsequent delivery recording fails.")
     p.add_argument("agent")
     p.add_argument("session")
     p.add_argument("--db", default=None, help="store path override")

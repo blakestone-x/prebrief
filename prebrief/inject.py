@@ -80,6 +80,11 @@ class _DeliveryLedgerUnavailable(RuntimeError):
                          "check the database or use a known-good backup")
 
 
+class DeliveryRecordIncomplete(RuntimeError):
+    def __init__(self):
+        super().__init__("delivery recording is incomplete")
+
+
 def _delivered(store, agent, *, strict=False):
     """The agent's delivery ledger as {item_ref: watermark or ordinal}."""
     led = {}
@@ -140,7 +145,7 @@ def _mark(store, agent, refs, wm):
             else:
                 # An older composition may finish after a newer one. Keep the
                 # event cursor monotone at the database, without locking renders.
-                store.sql(
+                store.execute_strict(
                     "INSERT INTO delivery "
                     "(agent_id, item_ref, watermark, delivered_at, state) "
                     "VALUES (?,?,?,?,'emitted') "
@@ -152,20 +157,21 @@ def _mark(store, agent, refs, wm):
                     "WHERE excluded.item_ref != 'wm' "
                     "OR excluded.watermark >= COALESCE(delivery.watermark,0)",
                     (agent, ref, int(wm), now))
-            got = store.sql(
-                "SELECT 1 FROM delivery WHERE agent_id=? AND item_ref=?",
+            got = store.execute_strict(
+                "SELECT watermark FROM delivery WHERE agent_id=? AND item_ref=?",
                 (agent, ref))
-            if got:
+            # An older event cursor may legitimately be a no-op; an older
+            # row alone is not sufficient evidence for a requested advance.
+            if got and (ref != "wm" or got[0][0] >= int(wm)):
                 persisted.add(ref)
             else:
                 failed.append(ref)
-        except Exception as e:
+        except Exception:
             failed.append(ref)
-            print(f"prebrief delivery write err: {e}", file=sys.stderr)
     if failed:
         print("prebrief: DELIVERY LEDGER WRITE FAILED for "
               f"{len(failed)} ref(s) [{', '.join(failed[:5])}] — those items "
-              "stay UNDELIVERED and will be sent again", file=sys.stderr)
+              "were not confirmed; a retry may repeat already emitted content", file=sys.stderr)
     return persisted
 
 
@@ -235,7 +241,8 @@ def _inline_build(store, task, project=None):
 
 
 def compose(store, agent_id, session, role="builder", task="",
-            project=DEFAULT_PROJECT, *, preview=False, strict_preview=False, emit=None):
+            project=DEFAULT_PROJECT, *, preview=False, strict_preview=False, emit=None,
+            strict_delivery=False):
     """Compose the injection payload for one agent. Normally fails open.
 
     `project` is the caller's tenant. Pass None to derive it from the agent's
@@ -245,7 +252,8 @@ def compose(store, agent_id, session, role="builder", task="",
     With strict_preview=True, a preview propagates ledger read failures.
     An optional emit(payload) runs before recording delivery. An emitter
     exception propagates without recording anything; no emitter preserves the
-    hook's existing compose-and-record behavior.
+    hook's existing compose-and-record behavior. With strict_delivery=True,
+    incomplete recording after successful emission raises a fixed diagnostic.
     """
     strict_ledger = preview and strict_preview
     try:
@@ -267,9 +275,13 @@ def compose(store, agent_id, session, role="builder", task="",
         emit(payload)
     if refs:
         try:
-            _mark(store, agent_id, refs, wm)
+            recorded = _mark(store, agent_id, refs, wm)
         except Exception:
+            if strict_delivery:
+                raise DeliveryRecordIncomplete() from None
             return ""  # Keep the hook fail-open on an unexpected ledger fault.
+        if strict_delivery and not set(refs).issubset(recorded):
+            raise DeliveryRecordIncomplete()
     return payload
 
 

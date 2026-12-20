@@ -324,8 +324,11 @@ in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
 can differ. Without `--preview`, the CLI records delivery only after writing
 and flushing stdout. If stdout fails, retry the same payload command.
-A successful flush does not prove that another process read or saved the
-payload.
+Always check the command's exit status, even when stdout contains a payload.
+If delivery recording is incomplete after output has flushed, the CLI exits
+nonzero. Some ledger rows may already be saved, and a retry may repeat
+content. This is not an atomic delivery or proof that another process read
+or saved the payload.
 First contact reports when this project's own events have not been folded
 into the projections. It does not advance past those events in the delivery
 ledger; a later update can still report them. This notice is not a freshness

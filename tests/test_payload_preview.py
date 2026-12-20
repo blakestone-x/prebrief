@@ -607,6 +607,67 @@ raise SystemExit(main())
                 self.assertNotIn("Inline limits:", small)
                 self.assertEqual(store.execute_strict("SELECT * FROM delivery"), [])
 
+    def test_cli_fails_when_output_flushes_but_delivery_cannot_be_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fleet.db"
+            with closing(Store(str(db))) as store:
+                def payload(*flags):
+                    return subprocess.run(
+                        [sys.executable, "-m", "prebrief", "payload", "reader", "s",
+                         "--db", str(db), "--project", "demo", *flags],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        capture_output=True, encoding="utf-8", timeout=10,
+                    )
+
+                def ledger():
+                    return dict(store.execute_strict(
+                        "SELECT item_ref, watermark FROM delivery WHERE agent_id='reader'"))
+
+                def fault(ref, action="ABORT, 'fixture write fault'"):
+                    store.execute_strict(
+                        f"CREATE TRIGGER fixture_fail BEFORE INSERT ON delivery "
+                        f"WHEN NEW.item_ref='{ref}' BEGIN SELECT RAISE({action}); END")
+
+                fault("manual")
+                first = payload()
+                self.assertEqual(first.returncode, 1, first)
+                self.assertIn("FLEET BRIEF", first.stdout)
+                self.assertIn("payload was emitted but delivery recording is incomplete", first.stderr)
+                self.assertNotIn("fixture write fault", first.stderr)
+                self.assertEqual(ledger(), {"wm": 0})
+                preview = payload("--preview")
+                self.assertEqual(preview.returncode, 0, preview.stderr)
+                self.assertIn("FLEET BRIEF", preview.stdout)
+                self.assertEqual(ledger(), {"wm": 0})
+                store.execute_strict("DROP TRIGGER fixture_fail")
+                self.assertEqual(payload().returncode, 0)
+                self.assertEqual(ledger(), {"manual": 0, "wm": 0})
+
+                eid = store.event("observation", "lead", "s", {"work": "labels"},
+                                  project="demo")
+                fault("wm")
+                delta = payload()
+                self.assertEqual(delta.returncode, 1, delta)
+                self.assertIn(f"e{eid} observation", delta.stdout)
+                self.assertIn("payload was emitted but delivery recording is incomplete", delta.stderr)
+                self.assertNotIn("fixture write fault", delta.stderr)
+                self.assertEqual(ledger()["wm"], 0)
+                store.execute_strict("DROP TRIGGER fixture_fail")
+                # A silently ignored write must not turn the old row into a
+                # receipt for a requested, newer watermark.
+                fault("wm", "IGNORE")
+                ignored = payload()
+                self.assertEqual(ignored.returncode, 1, ignored)
+                self.assertIn(f"e{eid} observation", ignored.stdout)
+                self.assertEqual(ledger()["wm"], 0)
+                store.execute_strict("DROP TRIGGER fixture_fail")
+                retry = payload()
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertIn(f"e{eid} observation", retry.stdout)
+                self.assertEqual(ledger()["wm"], eid)
+                self.assertIn("fleet unchanged", payload("--preview").stdout)
+
     def test_cli_output_failure_leaves_first_contact_and_delta_retryable(self):
         # Portable stdout fault at the real CLI's flush boundary.
         fail_flush = """
