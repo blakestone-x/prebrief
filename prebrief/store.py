@@ -281,7 +281,7 @@ class Store:
     """SQLite-backed substrate. All methods fail open."""
 
     def __init__(self, path=None, *, read_only=False, require_event_log=False,
-                 require_event_payload=False):
+                 require_event_payload=False, log_open_errors=True):
         self.path = path or default_db_path()
         self._conn = None
         try:
@@ -323,7 +323,8 @@ class Store:
             self._migrate()
             self._conn.executescript(_INDEXES)
         except Exception as e:  # fail open: a broken store yields empty reads
-            print(f"prebrief store init err: {e}", file=sys.stderr)
+            if log_open_errors:
+                print(f"prebrief store init err: {e}", file=sys.stderr)
             self.close()
 
     def _migrate(self):

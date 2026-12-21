@@ -262,6 +262,37 @@ not proof that those events have been applied. A project-scoped brief
 counts only its own pending events; shared rows may still lag other
 projects. If progress cannot be checked, the brief labels it unavailable.
 
+**Scoped decision evidence for local adapters.** To inspect exactly one
+standing decision without parsing the brief, pass its visible numeric
+`d<ID>` as an explicit ID:
+
+```sh
+python -B -S -m prebrief decision-evidence 17 --project museum --db ./scratch/backup.db
+```
+
+The versioned `prebrief-decision-evidence/v1` JSON reports the requested
+project, decision ID and source project, standing status, and visible
+build scope if available. It uses the same own-or-explicitly-shared
+visibility as the brief. A shared decision with a hidden build is marked
+build-scoped without exposing that build's ID or state. A missing,
+superseded, or out-of-scope ID returns the same nonzero result and no
+JSON. This is for a local operator already allowed to read the database,
+not an access-control boundary. IDs and project labels are not anonymous.
+
+By default, no subject, choice, rationale, or binding text is included.
+Use `--include-choice` only when a private local adapter needs the exact
+stored choice. That opt-in sends the choice to stdout; keep the output
+in a private location and don't pass it to a model by default.
+
+The query refuses any pending projector events in the read snapshot,
+even for another project, because shared decisions may be affected.
+“Caught up” means the projector cursor matches the event-log tail in that
+snapshot. It does not certify the projection's contents, rule out dead
+letters or direct edits, or establish the age or completeness of a backup.
+It does not show that a particular recipient saw the item, that the preview
+budget included it, or that a later snapshot still has the same standing
+decision. It does not consume a preview or delivery ledger.
+
 **Event size.** `Store.event()` stores complete JSON up to 64 KiB after
 ASCII escaping. It returns `0` and logs a warning without the payload if
 encoding fails or the limit is exceeded. Check the returned event ID before

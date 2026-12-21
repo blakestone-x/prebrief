@@ -7,6 +7,7 @@ Subcommands:
                                            .claude/settings.json (idempotent,
                                            never clobbers, backup kept)
   brief   [--db PATH] [--project NAME]     inspect an existing fleet store
+  decision-evidence ID --db PATH --project NAME   inspect one standing decision
   payload <agent> <session> [--preview]    print or preview the injection
   stats   [--db PATH] [--snapshot-info]    offline fleet counts as JSON
   assess                                   24h stats + optional local-model
@@ -241,6 +242,79 @@ def cmd_brief(args):
         store.close()
     print(text)
     print(f"(watermark {wm})", file=sys.stderr)
+
+
+def _evidence_decision_id(value):
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) > 2**63 - 1:
+        raise argparse.ArgumentTypeError("expected a positive SQLite decision ID")
+    return int(value)
+
+
+def cmd_decision_evidence(args):
+    """Read one visible standing decision and its projection status in one snapshot."""
+    from prebrief.brief import decision_build_join
+    from prebrief.store import Store, missing_columns, norm_project, scope_clause
+
+    # No fallback to a configured store or silently shortened project.
+    project = args.project.strip()
+    if not args.db or project != norm_project(project):
+        print("prebrief decision-evidence: explicit database and bounded project required", file=sys.stderr)
+        return 1
+    store = Store(args.db, read_only=True, log_open_errors=False)
+    try:
+        try:
+            if missing_columns(store):
+                raise ValueError("incomplete store")
+            cursor, pending = _projection_progress(store)
+            if pending:
+                print("prebrief decision-evidence: projection has pending events; run prebrief project first",
+                      file=sys.stderr)
+                return 1
+            if not cursor:
+                raise ValueError("unprojected store")
+            # Use the same tenant visibility and goal join as the brief, but
+            # never derive discrete evidence from the rendered prose.
+            visible, params = scope_clause(project, prefix="d")
+            join, join_params = decision_build_join(project)
+            choice = ",CASE WHEN length(CAST(d.choice AS BLOB))<=8000 THEN d.choice END" if args.include_choice else ""
+            rows = store.execute_strict(
+                "SELECT d.id, COALESCE(d.project,'default'), d.scope_root, g.id, g.status"
+                f"{choice} FROM decision d {join} "
+                f"WHERE d.id=? AND d.status='standing' AND {visible}",
+                join_params + (args.decision_id,) + params,
+            )
+        except Exception:
+            print("prebrief decision-evidence: could not read a complete projected snapshot; run prebrief doctor",
+                  file=sys.stderr)
+            return 1
+        if not rows:
+            print("prebrief decision-evidence: no visible standing decision for that ID", file=sys.stderr)
+            return 1
+        ident, source, scope, goal, goal_status, *rest = rows[0]
+        status = goal_status if goal_status in ("open", "claimed", "blocked", "done", "abandoned") else "unknown"
+        report = {
+            "schema": "prebrief-decision-evidence/v1",
+            "project": project,
+            "decision_id": ident,
+            "decision_project": source,
+            "status": "standing",
+            "projection": "caught_up_in_snapshot",
+            "scope": (
+                {"kind": "project"} if scope is None else
+                {"kind": "build", "visibility": "unavailable"} if goal is None else
+                {"kind": "build", "visibility": "visible", "id": goal, "status": status}
+            ),
+        }
+        if args.include_choice:
+            value = rest[0]
+            if not isinstance(value, str) or len(value) > 2000:
+                print("prebrief decision-evidence: recorded choice is unavailable", file=sys.stderr)
+                return 1
+            report["choice"] = value
+    finally:
+        store.close()
+    print(json.dumps(report, ensure_ascii=True))
+    return 0
 
 
 def cmd_payload(args):
@@ -615,6 +689,13 @@ def main(argv=None):
                    help="scope to one project (default: all — operator view)")
     p.set_defaults(fn=cmd_brief)
 
+    p = sub.add_parser("decision-evidence", help="read one standing decision as scoped JSON")
+    p.add_argument("decision_id", type=_evidence_decision_id)
+    p.add_argument("--db", required=True, help="explicit existing Prebrief database")
+    p.add_argument("--project", required=True, type=_project_argument, help="tenant for visibility checks")
+    p.add_argument("--include-choice", action="store_true", help="include the recorded choice text; keep output private")
+    p.set_defaults(fn=cmd_decision_evidence)
+
     p = sub.add_parser(
         "payload", help="print the composed injection payload",
         description="Requires an existing Prebrief event store; use prebrief init to set up a new one. "
@@ -666,7 +747,7 @@ def main(argv=None):
     except Exception as e:
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
-        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats",
+        return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats", "decision-evidence",
                                  "assess", "project", "rebuild", "payload") else 0
     return int(result or 0)
 
