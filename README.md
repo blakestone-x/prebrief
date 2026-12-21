@@ -326,7 +326,11 @@ The CLI also rejects an unreadable recipient delivery ledger or an invalid
 stored watermark rather than presenting a misleading preview. For a saved
 store, `prebrief doctor --db scratch.db` reports invalid ledger watermarks
 or ordinals as a count, without naming recipients or modifying the store.
-SQLite may still create WAL sidecars. `--preview` (or `compose(..., preview=True)`
+Both CLI modes also refuse to emit a handoff if the recipient's event cursor
+is ahead of the whole store's event log, as can happen after a mismatched
+restore. Doctor counts such cursors separately. Use a known-good backup;
+Prebrief does not reset cursors on its own. This is not a check for missing
+events within the log. SQLite may still create WAL sidecars. `--preview` (or `compose(..., preview=True)`
 in Python) leaves the delivery ledger and watermark alone. It uses the
 offline deterministic fit for large updates, so a later curated payload
 can differ. Without `--preview`, the CLI requires an existing database with

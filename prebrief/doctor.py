@@ -170,6 +170,17 @@ def run(store):
     except Exception:
         out.append(_check("ledger.watermarks", ERROR, "could not inspect stored ledger values"))
 
+    # A well-typed event cursor can still be ahead of a restored log.
+    try:
+        from .store import delivery_cursors_ahead
+        ahead = delivery_cursors_ahead(store)
+        out.append(_check(
+            "ledger.event_head", ERROR if ahead else OK,
+            f"{ahead} recipient event cursors ahead of this store's event log",
+            "use a known-good backup; do not reset recipient cursors automatically" if ahead else ""))
+    except Exception:
+        out.append(_check("ledger.event_head", ERROR, "could not compare delivery cursors with the event log"))
+
     # 4. delivery effectiveness — count only ref kinds the matcher handles.
     # Snapshot deliveries, such as attention, are real but have no usage matcher.
     try:

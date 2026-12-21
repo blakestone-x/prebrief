@@ -163,6 +163,17 @@ def missing_columns(store):
             if column.lower() not in actual[table]]
 
 
+def delivery_cursors_ahead(store, agent_id=None):
+    """Count event cursors beyond this store's head, not item ordinals."""
+    where, params = ("", ()) if agent_id is None else (" AND agent_id=?", (agent_id,))
+    return store.execute_strict(
+        "SELECT COUNT(*) FROM delivery WHERE item_ref='wm' "
+        "AND typeof(watermark)='integer' "
+        "AND watermark > (SELECT COALESCE(MAX(id),0) FROM events)" + where,
+        params,
+    )[0][0]
+
+
 def migration_gaps():
     """Schema columns that no migration adds to a legacy database.
 

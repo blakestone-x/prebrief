@@ -245,7 +245,7 @@ def cmd_brief(args):
 
 def cmd_payload(args):
     from prebrief import inject
-    from prebrief.store import Store, missing_columns
+    from prebrief.store import Store, delivery_cursors_ahead, missing_columns
     # An unset shell variable must not consume delivery in the default store.
     if args.db == "":
         print("prebrief payload: empty database path", file=sys.stderr)
@@ -265,6 +265,9 @@ def cmd_payload(args):
                                    "check --db or run prebrief init for a new store") from None
             if incomplete:
                 raise RuntimeError("incomplete store schema; run prebrief doctor")
+        if delivery_cursors_ahead(store, args.agent):
+            raise RuntimeError("recipient delivery cursor is ahead of this store's event log; "
+                               "use a known-good backup")
         try:
             inject.compose(store, args.agent, args.session,
                            role=args.role, task=args.task,
