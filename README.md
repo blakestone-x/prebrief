@@ -335,9 +335,10 @@ meaning: all projects for the operator's `brief`, and the `default` project for
 Use an existing store with projected data. The CLI preview opens one read-only
 snapshot, including committed WAL data. A missing store or missing schema
 columns cause a nonzero exit instead of creating or migrating the database.
-The CLI also rejects an unreadable recipient delivery ledger or an invalid
-stored watermark rather than presenting a misleading preview. For a saved
-store, `prebrief doctor --db scratch.db` reports invalid ledger watermarks
+Both preview and recording reject an unreadable recipient delivery ledger
+or an invalid stored watermark before emitting a handoff. Recording does
+not reset an invalid cursor or advance it by guessing. For a saved store,
+`prebrief doctor --db scratch.db` reports invalid ledger watermarks
 or ordinals as a count, without naming recipients or modifying the store.
 Both CLI modes also refuse to emit a handoff if the recipient's event cursor
 is ahead of the whole store's event log, as can happen after a mismatched

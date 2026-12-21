@@ -253,9 +253,10 @@ def compose(store, agent_id, session, role="builder", task="",
     An optional emit(payload) runs before recording delivery. An emitter
     exception propagates without recording anything; no emitter preserves the
     hook's existing compose-and-record behavior. With strict_delivery=True,
-    incomplete recording after successful emission raises a fixed diagnostic.
+    recording requires a readable recipient ledger before composing and
+    raises a fixed diagnostic if incomplete after successful emission.
     """
-    strict_ledger = preview and strict_preview
+    strict_ledger = strict_preview if preview else strict_delivery
     try:
         if project is None:
             try:
