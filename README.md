@@ -215,6 +215,19 @@ time from the time the report was generated (or explicitly says the source
 time is unknown). Older reports still open without the source-time lines;
 without snapshot metadata, projection status is shown as unknown.
 
+To smoke-test the actual two CLI producers and the reader on fictional data,
+use your already-built, trusted Lane Manager checkout:
+
+```bash
+python examples/suite_status_demo.py /path/to/lane-manager/dist/index.js
+```
+
+This uses a temporary home and real Lane Manager `--list` output, a portable
+Prebrief backup, and the same reader above. It checks that detailed lane
+inventory is rejected and distinguishes saved restore intentions from live
+presence and the report clock from recorded event time. It never restores
+a lane, starts an agent, or uses your existing saved state.
+
 **Operator briefs.** `prebrief brief --db fleet.db` reads an existing
 store without writing. If a section cannot be read, the command exits
 nonzero and identifies the failed section instead of printing a partial
