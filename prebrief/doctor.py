@@ -153,6 +153,23 @@ def run(store):
     except Exception as e:
         out.append(_check("ledger.referents", ERROR, f"uncheckable: {e}"))
 
+    # Strict payload preview reads every ref in the recipient's ledger.
+    # Mirror its nonnegative integer rule, including legacy NULL as unset;
+    # attention ordinals are not event IDs, so do not compare against the log.
+    try:
+        total, invalid = store.execute_strict("""
+            SELECT COUNT(*), COUNT(CASE WHEN watermark IS NOT NULL
+                AND (typeof(watermark) != 'integer' OR watermark < 0) THEN 1 END)
+            FROM delivery
+        """)[0]
+        out.append(_check(
+            "ledger.watermarks", ERROR if invalid else OK,
+            f"{invalid} invalid stored watermarks or ordinals across {total} delivery rows",
+            "verify a known-good backup; invalid ledgers can block payload preview"
+            if invalid else ""))
+    except Exception:
+        out.append(_check("ledger.watermarks", ERROR, "could not inspect stored ledger values"))
+
     # 4. delivery effectiveness — count only ref kinds the matcher handles.
     # Snapshot deliveries, such as attention, are real but have no usage matcher.
     try:
