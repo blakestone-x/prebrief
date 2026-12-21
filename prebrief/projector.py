@@ -320,12 +320,14 @@ def _insert_ignore(ctx, table, row):
 
 
 def _payload(raw):
-    """Decode an event payload to a dict. {} on anything unusable."""
+    """Decode a known event's body without fabricating a projection."""
     try:
-        p = json.loads(raw or "{}")
-        return p if isinstance(p, dict) else {}
-    except Exception:
-        return {}
+        payload = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("invalid event payload: expected a JSON object") from None
+    if not isinstance(payload, dict):
+        raise ValueError("invalid event payload: expected a JSON object")
+    return payload
 
 
 def _int_or(value, fallback=None):

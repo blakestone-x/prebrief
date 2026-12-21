@@ -308,6 +308,14 @@ name an existing event, even below the log head. A gap between event IDs
 is fine; a cursor inside that gap is not. Back up the store and verify the
 log against a known good copy before rebuilding: a rebuild
 discards direct edits to projections and does not retain live heartbeats.
+Known event types with missing, unreadable, or non-object JSON payloads
+are counted as `dead_letter` and `skipped`, not treated as empty objects.
+The cursor advances past them so later valid events can still be folded;
+check those counts even when the command exits zero. The original log is
+not changed, and incremental `project` does not remove rows an older version
+already projected. Recovery requires a reviewed rebuild from a checked log,
+subject to the restrictions above. Unknown event types remain ordinary
+skips; this is not a full validation of every event field.
 Incremental projection leaves a newer live presence row in place when it folds
 a delayed session event; that older event still advances the projector cursor.
 A successful run with

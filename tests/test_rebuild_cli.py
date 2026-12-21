@@ -17,6 +17,7 @@ class RebuildCli(unittest.TestCase):
         self.db = Path(tmp.name) / "example.db"
         store = Store(str(self.db))
         self.addCleanup(store.close)
+        self.store = store
         self.sql = store.execute_strict
         open_plan(store, "lead", "s", "example", kind="goal")
         make_decision(store, "lead", "s", "format", "CSV")
@@ -134,6 +135,63 @@ class RebuildCli(unittest.TestCase):
         result = self.run_cli("project")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.sql("SELECT choice FROM decision"), [("CSV",)])
+
+    def test_project_and_rebuild_do_not_invent_rows_from_damaged_events(self):
+        malformed = make_decision(self.store, "editor", "s", "Damaged decision", "draft")
+        non_object = self.store.event("plan.open", "editor", "s", ["list, not an object"])
+        missing = self.store.event("claim.assert", "editor", "s", {"subject": "Damaged claim"})
+        unknown = self.store.event("observation", "editor", "s", {"ignored": True})
+        ended = self.store.event("session.end", "editor", "s", {})
+        last = make_decision(self.store, "editor", "s", "Working copy format", "CSV")
+        self.sql("UPDATE events SET payload=? WHERE id=?", ('{"fictional marker"', malformed))
+        self.sql("UPDATE events SET payload=NULL WHERE id=?", (missing,))
+        self.sql("UPDATE events SET payload='{' WHERE id=?", (unknown,))
+
+        log = self.sql("SELECT * FROM events ORDER BY id")
+        for command in ("project", "rebuild"):
+            with self.subTest(command=command):
+                result = self.run_cli(command)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertIn("skipped=4", result.stdout)
+                self.assertIn("dead_letter=3", result.stdout)
+                self.assertIn(f"last_event_id={last}", result.stdout)
+                for rejected in (malformed, non_object, missing):
+                    self.assertIn(f"event {rejected} dead-lettered: invalid event payload",
+                                  result.stderr)
+                self.assertNotIn("fictional marker", result.stderr)
+                self.assertNotIn(f"event {unknown} dead-lettered", result.stderr)
+                self.assertEqual(self.sql("SELECT status FROM awareness WHERE agent_id='editor'"),
+                                 [("idle",)])
+                self.assertEqual(self.sql("SELECT last_event_id FROM projector_state"), [(last,)])
+                self.assertEqual(self.sql("SELECT id FROM decision ORDER BY id"), [(2,), (last,)])
+                self.assertEqual(self.sql("SELECT id FROM plan_node"), [(1,)])
+                claim_tables = self.sql("SELECT name FROM sqlite_master WHERE type='table' "
+                                        "AND name IN ('claim', 'claims')")
+                for (table,) in claim_tables:
+                    self.assertEqual(self.sql(f"SELECT count(*) FROM {table}"), [(0,)])
+                self.assertEqual(self.sql("SELECT * FROM events ORDER BY id"), log)
+                self.assertEqual(self.sql("SELECT payload FROM events WHERE id=?", (ended,)),
+                                 [('{}',)])
+
+                brief = self.run_cli("brief")
+                self.assertEqual(brief.returncode, 0, brief)
+                self.assertIn(f"d{last} [Working copy format] CSV", brief.stdout)
+                self.assertNotIn(f"d{malformed} []", brief.stdout)
+                self.assertNotIn(f'build:{non_object} ""', brief.stdout)
+                if command == "project":
+                    # Simulate a row left by an older projector. Incremental
+                    # projection cannot repair history; rebuild should.
+                    self.sql("INSERT INTO decision(id,subject,choice,status) "
+                             "VALUES (?, '', '', 'standing')", (malformed,))
+                    quiet = self.run_cli("project")
+                    self.assertEqual(quiet.returncode, 0, quiet)
+                    self.assertIn("events=0", quiet.stdout)
+                    self.assertEqual(self.sql("SELECT subject FROM decision WHERE id=?",
+                                              (malformed,)), [("",)])
+        again = self.run_cli("project")
+        self.assertEqual(again.returncode, 0, again)
+        self.assertIn("events=0", again.stdout)
+        self.assertNotIn("dead_letter=", again.stdout)
 
     def test_failed_log_scan_is_not_an_empty_queue(self):
         self.sql("ALTER TABLE events RENAME COLUMN payload TO legacy_payload")
