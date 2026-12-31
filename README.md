@@ -280,9 +280,21 @@ JSON. This is for a local operator already allowed to read the database,
 not an access-control boundary. IDs and project labels are not anonymous.
 
 By default, no subject, choice, rationale, or binding text is included.
-Use `--include-choice` only when a private local adapter needs the exact
-stored choice. That opt-in sends the choice to stdout; keep the output
-in a private location and don't pass it to a model by default.
+`--include-choice` writes the **projected** choice to stdout, not necessarily
+the full original text. Keep it private. Don't pass choice text to a model
+by default. Before comparing choices, reject values that reach the
+projection limit:
+
+```sh
+python -B -S -m prebrief decision-evidence 17 --project museum --db ./scratch/backup.db --include-choice --reject-choice-cutoff
+```
+
+Projection keeps the first 500 characters. A final `50` at positions 500–501
+becomes `5`. Exactly 500 characters could be complete or truncated, so
+`--reject-choice-cutoff` requires `--include-choice` and refuses **500 or
+more** with a nonzero exit and no stdout. Check the original source rather
+than retrying without the guard. The same check applies to older readable
+backups without rewriting them. Shorter text can still be incomplete.
 
 The query refuses any pending projector events in the read snapshot,
 even for another project, because shared decisions may be affected.

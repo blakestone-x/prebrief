@@ -79,6 +79,34 @@ class DecisionEvidenceTests(unittest.TestCase):
                 self.assertEqual(project_events(store)["errors"], 0)
                 self.assertEqual(json.loads(evidence(db, "museum", ident).stdout)["scope"]["status"], "done")
 
+    def test_reject_choice_cutoff_distinguishes_short_from_ambiguous_projection(self):
+        # Both the exact 500-character choice and the clipped 501-character one end in 5.
+        prefix = "private-choice:" + "é" * 483 + ":"
+        self.assertEqual(len(prefix), 499)
+        guard = "--reject-choice-cutoff"
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "fictional.db"
+            with closing(Store(str(db))) as store:
+                ids = [decision(store, "museum", prefix + suffix) for suffix in ("", "5", "50")]
+                self.assertTrue(all(ids))
+                self.assertEqual(project_events(store)["errors"], 0)
+            for ident, suffix in zip(ids, ("", "5", "5")):
+                plain = evidence(db, "museum", ident, "--include-choice")
+                self.assertEqual((plain.returncode, plain.stderr), (0, ""))
+                report = json.loads(plain.stdout)
+                self.assertEqual(report["schema"], "prebrief-decision-evidence/v1")
+                self.assertEqual(report["choice"], prefix + suffix)
+                guarded = evidence(db, "museum", ident, "--include-choice", guard)
+                if not suffix:
+                    self.assertEqual((guarded.returncode, guarded.stderr), (0, ""))
+                    self.assertEqual(json.loads(guarded.stdout), report)
+                else:
+                    self.assertEqual((guarded.returncode, guarded.stdout), (1, ""))
+                    self.assertNotIn("private-", guarded.stderr)
+            missing = evidence(db, "museum", ids[0], guard)
+            self.assertEqual((missing.returncode, missing.stdout), (1, ""))
+            self.assertIn("--include-choice", missing.stderr)
+
     def test_protected_rows_and_pending_projections_do_not_print_a_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "fixture.db"

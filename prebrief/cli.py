@@ -255,6 +255,9 @@ def cmd_decision_evidence(args):
     from prebrief.brief import decision_build_join
     from prebrief.store import Store, missing_columns, norm_project, scope_clause
 
+    if args.reject_choice_cutoff and not args.include_choice:
+        print("prebrief decision-evidence: --reject-choice-cutoff requires --include-choice", file=sys.stderr)
+        return 1
     # No fallback to a configured store or silently shortened project.
     project = args.project.strip()
     if not args.db or project != norm_project(project):
@@ -307,7 +310,10 @@ def cmd_decision_evidence(args):
         }
         if args.include_choice:
             value = rest[0]
-            if not isinstance(value, str) or len(value) > 2000:
+            # Historical decision.make projections can be prefixes at 500
+            # characters. Longer direct writes lack reliable provenance too.
+            if (not isinstance(value, str) or len(value) > 2000
+                    or (args.reject_choice_cutoff and len(value) >= 500)):
                 print("prebrief decision-evidence: recorded choice is unavailable", file=sys.stderr)
                 return 1
             report["choice"] = value
@@ -694,6 +700,8 @@ def main(argv=None):
     p.add_argument("--db", required=True, help="explicit existing Prebrief database")
     p.add_argument("--project", required=True, type=_project_argument, help="tenant for visibility checks")
     p.add_argument("--include-choice", action="store_true", help="include the recorded choice text; keep output private")
+    p.add_argument("--reject-choice-cutoff", action="store_true",
+                   help="refuse stored choices of 500 characters or more (requires --include-choice)")
     p.set_defaults(fn=cmd_decision_evidence)
 
     p = sub.add_parser(
