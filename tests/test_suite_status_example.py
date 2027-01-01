@@ -201,6 +201,50 @@ class SuiteStatusExample(unittest.TestCase):
             "No pending events in this snapshot does not establish its freshness.\n"
         ) + end)
 
+    def test_checked_summary_counts_saved_lanes_not_skipped_files(self):
+        checks = {"unavailable": 1, "not-directory": 2, "missing": 3, "directory": 4}
+        summary = dict(LANES, schemaVersion=2, total=10, fresh=9, cwdStatusCounts=checks)
+        self.lanes.write_text(json.dumps(summary), encoding="utf-8")
+        result = self.run_example()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("directory: 4, missing: 3, not-directory: 2, unavailable: 1", result.stdout)
+        self.assertIn("Saved lanes needing directory review: 6.", result.stdout)
+        self.assertIn("live agents when stats ran: 1", result.stdout)
+        self.assertIn("Do not add or match these counts.", result.stdout)
+        self.stats.write_text('{"synthetic-secret": true}', encoding="utf-8")
+        self.assert_failure("Invalid Prebrief report.")
+
+    def test_clean_or_empty_checks_do_not_guarantee_restore(self):
+        for total in (0, 3):
+            with self.subTest(total=total):
+                checks = {"directory": total, "missing": 0, "not-directory": 0, "unavailable": 0}
+                summary = dict(LANES, schemaVersion=2, total=total, fresh=total, resume=0, cwdStatusCounts=checks)
+                self.lanes.write_text(json.dumps(summary), encoding="utf-8")
+                result = self.run_example()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"directory: {total}, missing: 0", result.stdout)
+                self.assertNotIn("review:", result.stdout)
+                self.assertIn("do not guarantee availability at restore time", result.stdout)
+
+    def test_rejects_invalid_checked_summaries_without_disclosing_input(self):
+        checks = {"directory": 2, "missing": 1, "not-directory": 0, "unavailable": 0}
+        summary = dict(LANES, schemaVersion=2, cwdStatusCounts=checks)
+        invalid = [
+            dict(summary, schemaVersion=1), dict(summary, schemaVersion=3),
+            dict(summary, cwd="synthetic-secret"), dict(summary, fresh=1),
+        ]
+        for counts in (None, ["synthetic-secret"], {"directory": 3},
+                       dict(checks, path="synthetic-secret"), dict(checks, missing="synthetic-secret"),
+                       dict(checks, missing=True), dict(checks, missing=1.0),
+                       dict(checks, directory=4, missing=-1), dict(checks, directory=3)):
+            invalid.append(dict(summary, cwdStatusCounts=counts))
+        payloads = [json.dumps(value) for value in invalid]
+        payloads.append(json.dumps(summary).replace('"missing": 1', '"missing": "synthetic-secret", "missing": 1'))
+        for raw in payloads:
+            with self.subTest(raw=raw):
+                self.lanes.write_text(raw, encoding="utf-8")
+                self.assert_failure("Invalid Lane Manager report.")
+
     def test_zero_is_not_freshness_and_malformed_snapshot_is_not_unknown(self):
         good = {"sampled_at_utc": "2026-12-19T08:00:00Z", "projector_cursor": 1, "pending_events": 0}
         stats = dict(STATS, current={"live_agents": 1, "standing_decisions": 2})

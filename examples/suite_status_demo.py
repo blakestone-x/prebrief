@@ -24,7 +24,7 @@ def require(condition, message):
         raise DemoError(message)
 
 
-def demo(node, lane_cli, home):
+def demo(node, lane_cli, home, *, check_cwd=False):
     # Both producers run against temporary fixtures, not the caller's home,
     # Prebrief database or Node/Python startup options. Keep necessary OS paths.
     env = {key: os.environ[key] for key in (
@@ -43,14 +43,23 @@ def demo(node, lane_cli, home):
     lanes = home / ".lane-manager" / "lanes"
     lanes.mkdir(parents=True)
     for label, established in (("fictional-fresh", False), ("fictional-resume", True)):
+        cwd = home / "fictional-missing" if check_cwd and established else home
         (lanes / f"{label}.json").write_text(json.dumps({
-            "config": {"id": label, "name": label, "cwd": str(home), "sessionId": "fixture-session"},
+            "config": {"id": label, "name": label, "cwd": str(cwd), "sessionId": "fixture-session"},
             "sessionEstablished": established,
         }), encoding="utf-8")
     (lanes / "invalid.json").write_text("not a lane save", encoding="utf-8")
     before_lanes = {path.name: path.read_bytes() for path in lanes.iterdir()}
     command = (node, str(lane_cli), "--list")
-    summary = run("Lane Manager aggregate", *command, "--summary", "--json").stdout
+    options = ("--check-cwd",) if check_cwd else ()
+    summary = run("Lane Manager aggregate", *command, "--summary", "--json", *options,
+                  status=1 if check_cwd else 0).stdout
+    if check_cwd:
+        # Exit 1 alone could also mean a failed inventory. Require the checked report.
+        checked = json.loads(summary)
+        expected = {"directory": 1, "missing": 1, "not-directory": 0, "unavailable": 0}
+        require(isinstance(checked, dict) and checked.get("schemaVersion") == 2
+                and checked.get("cwdStatusCounts") == expected, "unexpected working directory counts")
     detail = run("Lane Manager details", *command, "--details", "--json").stdout
     detail_report = json.loads(detail)
     require(isinstance(detail_report, dict) and detail_report.get("lanes"),
@@ -88,6 +97,8 @@ def demo(node, lane_cli, home):
         f"{TAIL} (stored event time)",
         "do not establish backup age or agent liveness",
     )), "unexpected combined handoff counts or source labels")
+    if check_cwd:
+        require("Saved lanes needing directory review: 1." in report, "reader missed the working directory warning")
     refusal = run("detailed input refusal", *reader, str(detail_path), str(stats_path), status=1)
     require(not refusal.stdout and "Invalid Lane Manager report" in refusal.stderr,
             "reader accepted a detailed inventory")
@@ -95,6 +106,8 @@ def demo(node, lane_cli, home):
         require(marker not in report + refusal.stderr, "handoff exposed fixture details")
     require(backup.read_bytes() == before_backup and not list(home.glob("fixture-backup.db-*")),
             "readback changed the standalone backup")
+    if check_cwd:
+        print("Lane Manager exited 1 as expected; validated the version 2 summary.")
     print(report, end="")
     print("Compatibility check: detailed inventory rejected; fixture inputs unchanged.")
 
@@ -102,6 +115,8 @@ def demo(node, lane_cli, home):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lane_cli", type=Path, help="trusted local Lane Manager build's dist/index.js")
+    parser.add_argument("--check-cwd", action="store_true",
+                        help="also check one existing and one missing fictional working directory")
     args = parser.parse_args()
     node = shutil.which("node")
     if node is None or not args.lane_cli.is_file():
@@ -109,7 +124,7 @@ def main():
     sys.path.insert(0, str(ROOT))
     try:
         with TemporaryDirectory(prefix="prebrief-suite-") as directory:
-            demo(node, args.lane_cli.resolve(), Path(directory).resolve())
+            demo(node, args.lane_cli.resolve(), Path(directory).resolve(), check_cwd=args.check_cwd)
     except DemoError as error:
         print(f"Suite compatibility check failed: {error}.", file=sys.stderr)
         return 1

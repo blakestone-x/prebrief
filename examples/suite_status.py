@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 
+CWD_STATUSES = ("directory", "missing", "not-directory", "unavailable")
 LANE_FIELDS = {
     "schemaVersion", "source", "kind", "total", "fresh", "resume", "skipped",
 }
@@ -37,16 +38,25 @@ def count(value):
 
 def saved_counts(path):
     report = read_object(path)
-    if (set(report) != LANE_FIELDS or count(report["schemaVersion"]) != 1
+    version = count(report.get("schemaVersion"))
+    fields = LANE_FIELDS if version == 1 else LANE_FIELDS | {"cwdStatusCounts"}
+    if (version not in (1, 2) or set(report) != fields
             or report["source"] != "lane-manager"
             or report["kind"] != "saved-lane-summary"):
-        raise ValueError("expected aggregate-only saved lane summary version 1")
+        raise ValueError("expected aggregate-only saved lane summary version 1 or 2")
     total, fresh, resume, skipped = (
         count(report[key]) for key in ("total", "fresh", "resume", "skipped")
     )
     if total != fresh + resume:
         raise ValueError("inconsistent saved lane totals")
-    return total, fresh, resume, skipped
+    checks = None
+    if version == 2:
+        checks = report["cwdStatusCounts"]
+        if not isinstance(checks, dict) or set(checks) != set(CWD_STATUSES):
+            raise ValueError("expected working directory counts")
+        if sum(count(checks[key]) for key in CWD_STATUSES) != total:
+            raise ValueError("inconsistent working directory totals")
+    return total, fresh, resume, skipped, checks
 
 
 def utc_time(value):
@@ -84,12 +94,12 @@ def prebrief_counts(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lane_summary", type=Path, help="JSON from lm --list --summary --json")
+    parser.add_argument("lane_summary", type=Path, help="JSON from lm --list --summary --json [--check-cwd]")
     parser.add_argument("prebrief_stats", type=Path, help="JSON from prebrief stats")
     args = parser.parse_args()
     # Read both reports before printing anything. Don't echo input or parser snippets.
     try:
-        total, fresh, resume, skipped = saved_counts(args.lane_summary)
+        total, fresh, resume, skipped, checks = saved_counts(args.lane_summary)
     except (OSError, ValueError, RecursionError):
         parser.exit(1, "Invalid Lane Manager report. Use lm --list --summary --json.\n")
     try:
@@ -98,6 +108,12 @@ def main():
         parser.exit(1, "Invalid Prebrief report. Use prebrief stats.\n")
     print(f"Lane Manager saved restore plan: {total} total "
           f"({fresh} start fresh, {resume} attempt resume); skipped files: {skipped}.")
+    if checks is not None:
+        breakdown = ", ".join(f"{key}: {checks[key]}" for key in CWD_STATUSES)
+        print(f"Lane Manager working directory checks: {breakdown}.")
+        if checks["directory"] != total:
+            print(f"Saved lanes needing directory review: {total - checks['directory']}.")
+        print("These checks do not guarantee availability at restore time.")
     print(f"Prebrief live agents when stats ran: {live} (across projects in its input store).")
     if decision_handoff is None:
         print("Prebrief decision handoff: projection status unknown. Use stats --snapshot-info.")

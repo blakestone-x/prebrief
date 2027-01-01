@@ -198,6 +198,14 @@ python -m prebrief stats --source-event-info --db ./scratch/backup.db > prebrief
 python examples/suite_status.py lane-summary.json prebrief-stats.json
 ```
 
+To check saved working directories without exporting paths, replace the
+first command with `lm --list --summary --json --check-cwd > lane-summary.json`.
+This requests version 2. Lane Manager exits 0 if every check passes, or
+1 **with a summary** if any lane needs review. A failed scan can also
+exit 1 without JSON. Keep that status and run the reader separately:
+it exits 0 for a valid handoff even with warnings, 1 for invalid reports.
+Checks count lanes, not distinct paths. Skipped files are separate.
+
 You can also supply existing JSON reports directly. For this workflow, use a
 snapshot produced by `prebrief backup`, not a live SQLite database or a
 filesystem copy of one. The example reads only the JSON files and writes
@@ -220,7 +228,13 @@ use your already-built, trusted Lane Manager checkout:
 
 ```bash
 python examples/suite_status_demo.py /path/to/lane-manager/dist/index.js
+python examples/suite_status_demo.py /path/to/lane-manager/dist/index.js --check-cwd
 ```
+
+The first command checks version 1. The second expects Lane Manager to
+exit 1: one fictional directory exists and one is missing. The demo exits
+0 after verifying the version 2 report and the reader's warning about
+one lane. Neither check proves a session can resume.
 
 This uses a temporary home and real Lane Manager `--list` output, a portable
 Prebrief backup, and the same reader above. It checks that detailed lane
