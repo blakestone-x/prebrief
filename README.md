@@ -234,7 +234,8 @@ python examples/suite_status_demo.py /path/to/lane-manager/dist/index.js --check
 The first command checks version 1. The second expects Lane Manager to
 exit 1: one fictional directory exists and one is missing. The demo exits
 0 after verifying the version 2 report and the reader's warning about
-one lane. Neither check proves a session can resume.
+one lane. Neither check proves a session can resume. To see whether
+existing folders would share Prebrief history, [check their project labels](#check-project-labels).
 
 This uses a temporary home and real Lane Manager `--list` output, a portable
 Prebrief backup, and the same reader above. It checks that detailed lane
@@ -463,11 +464,45 @@ rewrites the file or creates a backup. Resolve the conflicting entries first.
 The generated command uses the enrolling Python interpreter;
 keep that environment in place, or remove and re-enroll after moving it.
 
-Use a stable project label: place a `.prebrief-project` file containing one
-unique label in the project directory, or set `PREBRIEF_PROJECT` in the
-environment inherited by Claude Code. Without an override, the directory
-basename is used; same-named directories can collide. Give related worktrees
-the same explicit label.
+### Check project labels
+
+Two unrelated folders named `web` can share
+history by accident. An inherited, nonempty `PREBRIEF_PROJECT` takes
+precedence over each folder's `.prebrief-project` marker. Without either,
+Prebrief uses the folder name. Give each project a unique marker label
+and reuse it for related worktrees. Use the same working directory path
+as the hook: a symlink and its target can have different fallback names.
+A marker in the target directory gives both paths the same label.
+
+From the checkout, try three fictional folders in Bash. The subshell
+ignores the override without changing your shell:
+
+```bash
+(
+  set -e
+  unset PREBRIEF_PROJECT
+  d=$(mktemp -d)
+  mkdir -p "$d/shop/web" "$d/shop/preview" "$d/museum/web"
+  folders=(--group "$d/shop/web" "$d/shop/preview" --group "$d/museum/web")
+  python -m prebrief check-projects "${folders[@]}" || test "$?" = 1
+  printf '%s\n' shop > "$d/shop/web/.prebrief-project"
+  printf '%s\n' shop > "$d/shop/preview/.prebrief-project"
+  printf '%s\n' museum > "$d/museum/web/.prebrief-project"
+  python -m prebrief check-projects "${folders[@]}" --json
+)
+```
+
+Each `--group` expects one project, distinct from every other group.
+The first check exits 1: the two `web` folders collide and the shop
+worktrees split. The second exits 0: both shop folders now share a
+label distinct from the museum. Invalid inputs exit 2. Supply at least
+two distinct existing trusted directories in total.
+
+The check opens no database and reports no paths or labels. It compares
+effective labels in this process, not the live hook's environment.
+Passing does not verify enrollment or enforce access controls.
+
+### Check hook delivery
 
 The adapter captures session starts/stops, tool names, paths, and a heuristic
 tool-error flag. Task-aware build inlining is available when the Python API

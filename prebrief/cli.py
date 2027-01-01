@@ -6,6 +6,7 @@ Subcommands:
   enroll  <project_dir> [--remove]         additively wire the hook into
                                            .claude/settings.json (idempotent,
                                            never clobbers, backup kept)
+  check-projects --group PATH ... [--json] check intended project groups without a store
   brief   [--db PATH] [--project NAME]     inspect an existing fleet store
   decision-evidence ID --db PATH --project NAME   inspect one standing decision
   payload <agent> <session> [--preview]    print or preview the injection
@@ -67,6 +68,26 @@ def _is_ours(hook):
 
 
 # ---------------------------------------------------------------- subcommands
+
+def cmd_check_projects(args):
+    from prebrief.project_check import check_groups
+
+    report = check_groups(args.group)
+    mismatch = bool(report["collisions"] or report["splits"])
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        print(f"Folders: {report['folders']}; groups: {report['groups']}; labels: {report['labels']}.")
+        print(f"Collisions (labels shared across groups): {report['collisions']}; "
+              f"splits (groups with multiple labels): {report['splits']}.")
+        if report["environment_override"]:
+            print("PREBRIEF_PROJECT override active. Unset it to check folder-derived labels.")
+        if mismatch:
+            print("Use one distinct .prebrief-project label per group, then check again.")
+        else:
+            print("Project labels match the intended groups.")
+    return int(mismatch)
+
 
 def cmd_init(args):
     from prebrief.store import missing_columns
@@ -662,8 +683,16 @@ def _write_assessment(store, offline):
 
 # --------------------------------------------------------------------- main
 
+class _ProjectCheckParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Unknown options and unexpected positional arguments may contain private paths.
+        super().error("invalid check-projects arguments; see prebrief check-projects --help")
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = _ProjectCheckParser if argv[:1] == ["check-projects"] else argparse.ArgumentParser
+    ap = parser(
         prog="prebrief",
         description="Prebrief — context orchestrator for AI agent fleets.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -683,6 +712,16 @@ def main(argv=None):
     p.add_argument("--remove", action="store_true",
                    help="remove our hook commands (others untouched)")
     p.set_defaults(fn=cmd_enroll)
+
+    p = sub.add_parser(
+        "check-projects", allow_abbrev=False,
+        help="check folder grouping without opening a store",
+        description="Compare labels for at least two distinct folders. No database access. "
+                    "Example: --group a b --group c expects a and b together and c separate.")
+    p.add_argument("--group", action="append", nargs="+", required=True, metavar="PATH",
+                   help="folders intended to share a project; repeat for each separate project")
+    p.add_argument("--json", action="store_true", help="print aggregate counts and override status as JSON")
+    p.set_defaults(fn=cmd_check_projects)
 
     d = sub.add_parser("doctor", help="read-only checks against an existing store")
     d.add_argument("--db")
@@ -753,6 +792,9 @@ def main(argv=None):
     try:
         result = args.fn(args)
     except Exception as e:
+        if args.cmd == "check-projects":
+            print("prebrief check-projects: provide at least two distinct existing folders.", file=sys.stderr)
+            return 2
         # Fail open: degrade to a stderr note, never a traceback to the caller.
         print(f"prebrief {args.cmd}: {e}", file=sys.stderr)
         return 1 if args.cmd in ("init", "enroll", "doctor", "backup", "brief", "stats", "decision-evidence",
