@@ -82,6 +82,11 @@ python bench/bench.py
 The benchmark writes `bench/bench_results.json`; its latency depends on your
 machine. See [what these checks establish](EVALUATION.md).
 
+**Did the hint help find a file, or fix the task?** Run
+`python -B -S bench/navigation.py --demo` from the checkout. The
+[paired navigation replay](bench/navigation.md) scores those outcomes
+separately using Prebrief previews of fictional data and scripted traces.
+
 ## How it works
 
 ```mermaid
