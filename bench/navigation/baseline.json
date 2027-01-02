@@ -1,0 +1,26 @@
+[
+  {
+    "id": "fare",
+    "task": "Round fares to cents.",
+    "checkout": "toy-tram-v1",
+    "check": "test_half_cent",
+    "budget": 64,
+    "arm": "baseline",
+    "run_id": "fare-baseline",
+    "brief": "Round fares to cents.",
+    "opens": ["main.py", "src/tickets.py", "src/prices.py", "src/fares.py"],
+    "accepted": false
+  },
+  {
+    "id": "zone",
+    "task": "Reject unknown zones.",
+    "checkout": "toy-tram-v1",
+    "check": "test_unknown_zone",
+    "budget": 64,
+    "arm": "baseline",
+    "run_id": "zone-baseline",
+    "brief": "Reject unknown zones.",
+    "opens": ["main.py", "src/zones.py"],
+    "accepted": true
+  }
+]

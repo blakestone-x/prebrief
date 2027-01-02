@@ -1,0 +1,26 @@
+[
+  {
+    "id": "zone",
+    "task": "Reject unknown zones.",
+    "checkout": "toy-tram-v1",
+    "check": "test_unknown_zone",
+    "budget": 64,
+    "arm": "hinted",
+    "run_id": "zone-hinted",
+    "brief": "Reject unknown zones. Try `legacy/map.py`.",
+    "opens": ["legacy/map.py", "main.py", "src/map.py", "src/zones.py"],
+    "accepted": null
+  },
+  {
+    "id": "fare",
+    "task": "Round fares to cents.",
+    "checkout": "toy-tram-v1",
+    "check": "test_half_cent",
+    "budget": 64,
+    "arm": "hinted",
+    "run_id": "fare-hinted",
+    "brief": "Round fares to cents. Try `src/fares.py`.",
+    "opens": ["src/fares.py"],
+    "accepted": true
+  }
+]

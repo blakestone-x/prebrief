@@ -7,7 +7,7 @@ from pathlib import Path
 from navigation_score import score
 
 MAX_BYTES = 1 << 20
-USAGE = "usage: python -B -S bench/navigation.py (--demo | FILE)"
+USAGE = "usage: python -B -S bench/navigation.py (--demo | FILE | --pair REVIEW BASELINE HINTED)"
 
 
 def _unique(pairs):
@@ -38,10 +38,15 @@ def read_rows(path: Path) -> list:
 def main() -> int:
     args = sys.argv[1:]
     if args in (["--help"], ["-h"]):
-        print(USAGE, __doc__, "FILE: UTF-8 JSON array, at most 1 MiB.", sep="\n")
+        print(USAGE, __doc__,
+              "FILE: already paired traces.",
+              "--pair: join reviewed tasks with separate baseline and hinted traces by ID.",
+              "Each file must be a UTF-8 JSON array, at most 1 MiB.", sep="\n")
         return 0
     demo = args == ["--demo"]
-    if not demo and (len(args) != 1 or args[0].startswith("-")):
+    pair = args[:1] == ["--pair"]
+    paths = args[1:] if pair else args
+    if not demo and (len(paths) != (3 if pair else 1) or any(p.startswith("-") for p in paths)):
         print(USAGE, file=sys.stderr)
         return 2
     try:
@@ -49,12 +54,21 @@ def main() -> int:
             from navigation_demo import demo_rows
 
             rows = demo_rows()
+        elif pair:
+            from navigation_pair import pair_rows
+
+            review, baseline, hinted = (read_rows(Path(path)) for path in paths)
+            rows = pair_rows(review, baseline, hinted)
         else:
             rows = read_rows(Path(args[0]))
         report = score(rows)
         print(json.dumps({**report, "demo": demo}, indent=2, allow_nan=False))
     except (OSError, ValueError, RecursionError):
-        print("Invalid navigation input. Check the paired rows and 1 MiB limit.", file=sys.stderr)
+        if pair:
+            print("Invalid navigation pair. Check matching task IDs, trace roles and the 1 MiB limit per file.",
+                  file=sys.stderr)
+        else:
+            print("Invalid navigation input. Check the paired rows and 1 MiB limit.", file=sys.stderr)
         return 2
     return 0
 
